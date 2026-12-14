@@ -1,5 +1,6 @@
 import unittest
 
+from fruit_counter.labels import CLASSES
 from fruit_counter.tracker import (
     Detection,
     KalmanBoxFilter,
@@ -25,14 +26,14 @@ class LineCounterTests(unittest.TestCase):
     def test_crossing_is_counted_once_even_when_track_returns(self):
         xs = [20, 30, 40, 50, 60, 70, 60, 50, 40, 50, 60]
         counter = run(LineCounter(line_x=55), [[at(x)] for x in xs])
-        self.assertEqual(counter.counts, {"orange": 1, "apple": 0})
+        self.assertEqual(counter.counts, {**dict.fromkeys(CLASSES, 0), "orange": 1})
         self.assertEqual(len(counter.events), 1)
 
     def test_label_flicker_keeps_one_track_and_uses_majority_vote(self):
         labels = ["apple", "apple", "orange", "apple", "apple", "orange", "apple", "apple"]
         frames = [[at(20 + 8 * i, label)] for i, label in enumerate(labels)]
         counter = run(LineCounter(line_x=55), frames)
-        self.assertEqual(counter.counts, {"orange": 0, "apple": 1})
+        self.assertEqual(counter.counts, {**dict.fromkeys(CLASSES, 0), "apple": 1})
         self.assertEqual({event.track_id for event in counter.events}, {1})
 
     def test_short_occlusion_keeps_identity_through_kalman_prediction(self):
@@ -64,7 +65,13 @@ class LineCounterTests(unittest.TestCase):
     def test_two_neighbouring_fruit_are_counted_separately(self):
         frames = [[at(10 + 8 * i, "orange", y=15), at(10 + 8 * i, "apple", y=45)] for i in range(10)]
         counter = run(LineCounter(line_x=55), frames)
-        self.assertEqual(counter.counts, {"orange": 1, "apple": 1})
+        self.assertEqual(counter.counts, {**dict.fromkeys(CLASSES, 0), "orange": 1, "apple": 1})
+
+    def test_counts_an_added_fruit_class(self):
+        frames = [[at(10 + 8 * i, "peach")] for i in range(10)]
+        counter = run(LineCounter(line_x=55), frames)
+        self.assertEqual(counter.counts["peach"], 1)
+        self.assertEqual(counter.events[0].label, "peach")
 
     def test_right_to_left_direction(self):
         frames = [[at(90 - 8 * i)] for i in range(10)]

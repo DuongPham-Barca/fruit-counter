@@ -6,6 +6,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
+from fruit_counter.labels import CLASSES
 from fruit_counter.model import ModelConfig
 from fruit_counter.train import TrainConfig, load_checkpoint, train
 
@@ -18,7 +19,8 @@ def write_dataset(root: Path) -> None:
             image = Image.new("RGB", (160, 120), (50, 50, 50))
             ImageDraw.Draw(image).ellipse((40, 30, 80, 70), fill=(240, 130, 20))
             image.save(root / split / "images" / f"{index}.jpg")
-            (root / split / "labels" / f"{index}.txt").write_text("0 0.375 0.416667 0.25 0.333333\n")
+            class_id = 0 if index < 2 else len(CLASSES) - 1
+            (root / split / "labels" / f"{index}.txt").write_text(f"{class_id} 0.375 0.416667 0.25 0.333333\n")
 
 
 class TrainingRunTests(unittest.TestCase):
@@ -52,6 +54,7 @@ class TrainingRunTests(unittest.TestCase):
             self.assertIn("val/best_loss", scalar_tags)
             self.assertIn("val/precision_orange", scalar_tags)
             self.assertIn("val/recall_apple", scalar_tags)
+            self.assertIn("val/AP50_peach", scalar_tags)
             self.assertIn("val/confusion_matrix", events.Tags()["images"])
             validation = json.loads(
                 (output / "evaluation" / "val_epoch_001.json").read_text()
@@ -65,6 +68,7 @@ class TrainingRunTests(unittest.TestCase):
             self.assertEqual((last["epoch"], last["step"]), (0, 2))
             self.assertIn("optimizer", last)
             self.assertIn("rng_state", last)
+            self.assertEqual(last["classes"], list(CLASSES))
             if (output / "checkpoints" / "best_map50.pt").exists():
                 self.assertNotIn(
                     "optimizer",

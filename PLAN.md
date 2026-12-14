@@ -13,15 +13,15 @@
   - Có test chặn tải trọng số và kiểm tra không còn BatchNorm hay lớp bị đóng băng.
   - Anchor có 5 mức (16–256 px), tỉ lệ khung 0.75/1/1.33.
 - **Huấn luyện** (entrypoint dễ đọc `train_model.py`, config/checkpoint ở `src/fruit_counter/train.py`, training loop ở `src/fruit_counter/engine.py`):
-  - SGD, warmup tuyến tính rồi cosine, AMP, tích lũy gradient (batch 2 × 4).
-  - Cạnh ngắn của ảnh chọn ngẫu nhiên trong 416–512 px.
+  - SGD, warmup tuyến tính rồi cosine, AMP, tích lũy gradient (batch 1 × 8).
+  - Cạnh ngắn của ảnh cố định 512 px (cạnh dài tối đa 912).
   - Mỗi epoch đánh giá mAP@0.5 theo lớp trên tập validation, lưu `checkpoints/best_map50.pt` và `checkpoints/last.pt`, có thể chạy tiếp (resume).
 - **Theo dõi và đếm** (`tracker.py`):
   - Kiểu ByteTrack: lọc Kalman vận tốc không đổi, ghép bằng thuật toán Hungarian theo IoU (không phụ thuộc nhãn), ghép hai vòng với detection điểm cao rồi điểm thấp.
   - Nhãn của track chốt bằng bỏ phiếu có trọng số theo độ tin cậy.
   - Đếm một lần khi tâm track đi từ phía xuất hiện sang phía bên kia đường đếm.
 - **Dữ liệu ban đầu:** COCO 2017, chỉ lấy ảnh có cam hoặc táo, bỏ ảnh có khung crowd (`fruit-counter prepare-coco`).
-- **Phần cứng:** RTX 3050 Laptop 4GB. ResNet-50 ở 512 px, batch 2 dùng khoảng 3.5GB VRAM, khoảng 0.46 s/batch; suy luận khoảng 9 FPS. Ở 640 px mô hình vượt 4GB và chậm khoảng 10 lần.
+- **Phần cứng:** RTX 3050 Laptop 4GB. ResNet-50 ở 512 px: batch 2 cần ~3.7GB VRAM nên tràn ra RAM và chậm dần (khựng vài giây/batch); batch 1 × tích lũy 8 chỉ dùng ~1.9GB, khoảng 0.17 s/ảnh (~5.7 ảnh/s), cần `expandable_segments`; suy luận khoảng 9 FPS. Ở 640 px mô hình vượt 4GB và chậm khoảng 10 lần.
 
 ## Quy tắc đếm trên dây chuyền
 

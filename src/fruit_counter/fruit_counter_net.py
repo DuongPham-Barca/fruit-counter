@@ -6,14 +6,14 @@ import numpy as np
 import torch
 from torchvision.ops import nms
 
-from .labels import class_name
+from .labels import checkpoint_classes, class_name
 from .model import ModelConfig, build_model
-from .train import load_checkpoint
 from .tracker import Detection
+from .train import load_checkpoint
 
 
 def merge_cross_class(output: dict, iou: float) -> dict:
-    """Suppress duplicate orange/apple boxes for the same physical fruit."""
+    """Suppress duplicate boxes for the same physical fruit across classes."""
     boxes, scores = output["boxes"].float(), output["scores"].float()
     keep = nms(boxes, scores, iou)
     return {
@@ -40,6 +40,7 @@ class FruitCounterNetDetector:
 
         checkpoint = load_checkpoint(Path(weights), map_location="cpu")
         config = ModelConfig.from_dict(checkpoint["model_config"])
+        self.classes = checkpoint_classes(checkpoint, config.num_classes)
         config.box_score_thresh = min_score
         self.model = build_model(config)
         self.model.load_state_dict(checkpoint["model"])
@@ -61,7 +62,7 @@ class FruitCounterNetDetector:
         output = merge_cross_class(output, self.cross_class_iou)
         return [
             Detection(
-                class_name(int(label)),
+                class_name(int(label), self.classes),
                 tuple(float(value) for value in box),
                 float(score),
             )

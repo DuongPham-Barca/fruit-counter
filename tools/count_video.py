@@ -29,6 +29,7 @@ def main() -> None:
         args.direction,
         detector=detector,
         method=f"fruit_counter_net:{args.checkpoint}",
+        classes=detector.classes,
     )
     print(json.dumps({"counts": result["counts"], "total": result["total"]}))
 

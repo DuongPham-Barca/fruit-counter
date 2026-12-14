@@ -1,7 +1,13 @@
 """Class names shared by datasets, the detector, and the counter."""
 
-CLASSES = ("orange", "apple")
-"""Dataset class ids 0 and 1. The detector reserves label 0 for background."""
+LEGACY_CLASSES = ("orange", "apple")
+CLASSES = (*LEGACY_CLASSES, "banana", "pear", "strawberry", "pineapple", "watermelon", "mango", "lemon", "peach")
+"""Ordered by YOLO class ID. The detector reserves label 0 for background."""
+
+FRUIT_COLORS = dict(zip(CLASSES, (
+    "#ffa500", "#ff3246", "#f7dd42", "#a4e45a", "#f2248c",
+    "#e9aa40", "#35c87a", "#ff7537", "#ffff79", "#ffadad",
+), strict=True))
 
 
 def model_label(class_id: int) -> int:
@@ -11,8 +17,16 @@ def model_label(class_id: int) -> int:
     return class_id + 1
 
 
-def class_name(label: int) -> str:
+def class_name(label: int, classes: tuple[str, ...] = CLASSES) -> str:
     """Convert a FruitCounterNet label back to a class name."""
-    if not 1 <= label <= len(CLASSES):
+    if not 1 <= label <= len(classes):
         raise ValueError(f"label {label} is not a fruit class")
-    return CLASSES[label - 1]
+    return classes[label - 1]
+
+
+def checkpoint_classes(checkpoint: dict, num_classes: int) -> tuple[str, ...]:
+    """Read the detector vocabulary, including old checkpoints without names."""
+    classes = tuple(checkpoint.get("classes", CLASSES[:num_classes - 1]))
+    if not classes or len(classes) != num_classes - 1 or classes != CLASSES[:len(classes)]:
+        raise ValueError("Checkpoint class names do not match the detector's label mapping")
+    return classes

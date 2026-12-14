@@ -1,7 +1,6 @@
-"""Build a YOLO-format orange/apple dataset from COCO 2017 annotations.
+"""Build a YOLO-format fruit dataset from COCO 2017 annotations.
 
-Only images containing an orange or apple are downloaded, one by one from
-images.cocodataset.org (about 3.4k images, ~0.55 GB) instead of the 19 GB zip.
+Only images with bounding boxes for the project's COCO fruit classes are downloaded.
 COCO annotations are CC BY 4.0; each image keeps its own Flickr license, which
 is recorded in ``licenses.csv``.
 
@@ -14,48 +13,92 @@ them without that box would teach the model that the pile is background.
 import csv
 import hashlib
 import json
+import math
+import re
+import shutil
+import tempfile
 import time
 import urllib.request
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from http.client import IncompleteRead
 from pathlib import Path
+from urllib.parse import urlsplit
 
-ANNOTATIONS_URL = "http://images.cocodataset.org/annotations/annotations_trainval2017.zip"
-COCO_TO_CLASS = {"orange": 0, "apple": 1}
+from .labels import CLASSES
+
+ANNOTATION_ARCHIVE = "annotations_trainval2017.zip"
+ANNOTATIONS_URL = (
+    "https://huggingface.co/datasets/pcuenq/coco-2017-mirror/resolve/"
+    f"5200d2cffae8121713bec767b4693bdafc0eeb0b/{ANNOTATION_ARCHIVE}"
+)
+COCO_TO_CLASS = {name: CLASSES.index(name) for name in ("orange", "apple", "banana")}
+
+
+@dataclass(frozen=True)
+class DatasetImage:
+    split: str
+    stem: str
+    labels: list[str]
+    url: str
+    license: str
+    original_url: str
+    source: str
+    author: str = ""
+    title: str = ""
 
 
 def _download(url: str, path: Path, attempts: int = 4) -> None:
     if path.exists() and path.stat().st_size > 0:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".part")
     for attempt in range(attempts):
+        temporary = None
         try:
             request = urllib.request.Request(url, headers={"User-Agent": "fruit-counter"})
-            with urllib.request.urlopen(request, timeout=60) as response, temporary.open("wb") as file:
-                while chunk := response.read(1 << 20):
-                    file.write(chunk)
+            with (
+                urllib.request.urlopen(request, timeout=60) as response,
+                tempfile.NamedTemporaryFile(dir=path.parent, suffix=".part", delete=False) as file,
+            ):
+                temporary = Path(file.name)
+                try:
+                    shutil.copyfileobj(response, file, length=1 << 20)
+                except IncompleteRead as error:
+                    raise OSError(f"Incomplete download: {url}") from error
+                expected_size = response.headers.get("Content-Length")
+                if file.tell() == 0 or (expected_size is not None and file.tell() != int(expected_size)):
+                    raise OSError(f"Incomplete download: {url}")
             temporary.replace(path)
             return
         except OSError:
             if attempt + 1 == attempts:
                 raise
             time.sleep(2**attempt)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
 
 def _load_annotations(cache: Path, coco_split: str) -> dict:
     json_path = cache / f"instances_{coco_split}.json"
     if not json_path.exists():
-        zip_path = cache / "annotations_trainval2017.zip"
-        print(f"downloading {ANNOTATIONS_URL} (253 MB)", flush=True)
+        zip_path = cache / ANNOTATION_ARCHIVE
         _download(ANNOTATIONS_URL, zip_path)
         with zipfile.ZipFile(zip_path) as archive:
-            for name in ("instances_train2017.json", "instances_val2017.json"):
-                with archive.open(f"annotations/{name}") as source, (cache / name).open("wb") as target:
-                    while chunk := source.read(1 << 20):
-                        target.write(chunk)
-        zip_path.unlink()
+            with (
+                archive.open(f"annotations/{json_path.name}") as source,
+                tempfile.NamedTemporaryFile(dir=cache, delete=False) as target,
+            ):
+                temporary = Path(target.name)
+                try:
+                    shutil.copyfileobj(source, target, length=1 << 20)
+                    target.close()
+                    temporary.replace(json_path)
+                finally:
+                    temporary.unlink(missing_ok=True)
     return json.loads(json_path.read_text())
 
 
@@ -85,25 +128,27 @@ def select_images(coco: dict) -> dict[int, dict]:
     }
 
 
-def yolo_lines(boxes: list, width: int, height: int) -> list[str]:
+def yolo_lines(boxes: list, width: int, height: int, min_size: float = 1) -> list[str]:
     lines = []
     for class_id, x, y, w, h in boxes:
-        if w < 1 or h < 1:
+        if not all(math.isfinite(value) for value in (x, y, w, h)):
+            continue
+        x1, y1 = max(0, x), max(0, y)
+        x2, y2 = min(width, x + w), min(height, y + h)
+        if x2 - x1 < min_size or y2 - y1 < min_size:
             continue
         lines.append(
-            f"{class_id} {(x + w / 2) / width:.6f} {(y + h / 2) / height:.6f} "
-            f"{w / width:.6f} {h / height:.6f}"
+            f"{class_id} {(x1 + x2) / (2 * width):.6f} {(y1 + y2) / (2 * height):.6f} "
+            f"{(x2 - x1) / width:.6f} {(y2 - y1) / height:.6f}"
         )
     return lines
 
 
-def prepare(output: Path, cache: Path, val_fraction: float = 0.1, workers: int = 8) -> dict:
-    output.mkdir(parents=True, exist_ok=True)
-    cache.mkdir(parents=True, exist_ok=True)
-    jobs = []
-    summary = defaultdict(lambda: {"images": 0, "orange": 0, "apple": 0})
-    license_rows = []
+def coco_examples(cache: Path, val_fraction: float) -> Iterator[DatasetImage]:
+    if not 0 < val_fraction < 1:
+        raise ValueError("val_fraction must be between 0 and 1")
     for coco_split in ("train2017", "val2017"):
+        print(f"selecting COCO {coco_split} fruit boxes", flush=True)
         coco = _load_annotations(cache, coco_split)
         licenses = {item["id"]: item["name"] for item in coco["licenses"]}
         for image_id, item in sorted(select_images(coco).items()):
@@ -112,39 +157,92 @@ def prepare(output: Path, cache: Path, val_fraction: float = 0.1, workers: int =
                 split = "test"
             else:
                 split = "val" if _is_val(image_id, val_fraction) else "train"
-            stem = f"coco_{image_id:012d}"
-            label_path = output / split / "labels" / f"{stem}.txt"
-            label_path.parent.mkdir(parents=True, exist_ok=True)
-            label_path.write_text("\n".join(yolo_lines(item["boxes"], image["width"], image["height"])) + "\n")
-            jobs.append((image["coco_url"], output / split / "images" / f"{stem}.jpg"))
-            summary[split]["images"] += 1
-            for class_id, *_ in item["boxes"]:
-                summary[split]["orange" if class_id == 0 else "apple"] += 1
-            license_rows.append((split, stem, image["coco_url"], licenses.get(image["license"], ""),
-                                 image.get("flickr_url", "")))
+            lines = yolo_lines(item["boxes"], image["width"], image["height"])
+            if lines:
+                yield DatasetImage(
+                    split, f"coco_{image_id:012d}", lines, image["coco_url"],
+                    licenses.get(image["license"], ""), image.get("flickr_url", ""), "COCO 2017",
+                )
         del coco
 
-    print(f"downloading {len(jobs)} images", flush=True)
-    failures = []
 
-    def fetch(job):
-        url, path = job
+def _flickr_id(url: str) -> str:
+    parsed = urlsplit(url)
+    if parsed.hostname and parsed.hostname.endswith(".staticflickr.com"):
+        match = re.match(r"(\d+)_", Path(parsed.path).name)
+    elif parsed.hostname in {"flickr.com", "www.flickr.com"}:
+        match = re.match(r"/photos/[^/]+/(\d+)(?:/|$)", parsed.path)
+    else:
+        return ""
+    return match[1] if match else ""
+
+
+def write_dataset(
+    output: Path, images: Iterable[DatasetImage], classes: tuple[str, ...], workers: int,
+) -> dict:
+    if workers < 1:
+        raise ValueError("workers must be positive")
+    output.mkdir(parents=True, exist_ok=True)
+    jobs = []
+    seen_flickr = set()
+    for image in images:
+        photo_id = _flickr_id(image.original_url)
+        if photo_id and photo_id in seen_flickr:
+            continue
+        if photo_id:
+            seen_flickr.add(photo_id)
+        jobs.append(image)
+
+    planned = {(image.split, image.stem) for image in jobs}
+    for split in ("train", "val", "test"):
+        for directory, extension in (("images", "*.jpg"), ("labels", "*.txt")):
+            for path in (output / split / directory).glob(extension):
+                if (split, path.stem) not in planned:
+                    raise ValueError(
+                        f"Unexpected file from a different dataset plan: {path}. Choose a new output path."
+                    )
+
+    print(f"downloading {len(jobs)} selected images", flush=True)
+
+    def fetch(image: DatasetImage) -> str | None:
+        root = output / image.split
         try:
-            _download(url, path)
+            _download(image.url, root / "images" / f"{image.stem}.jpg")
+            label_path = root / "labels" / f"{image.stem}.txt"
+            label_path.parent.mkdir(parents=True, exist_ok=True)
+            label_path.write_text("\n".join(image.labels) + "\n", encoding="utf-8")
         except OSError as error:
-            failures.append((url, str(error)))
+            return f"{image.url}: {error}"
+        return None
 
+    failures = []
     with ThreadPoolExecutor(workers) as pool:
-        for done, _ in enumerate(pool.map(fetch, jobs), start=1):
+        for done, error in enumerate(pool.map(fetch, jobs), start=1):
+            if error:
+                failures.append(error)
             if done % 250 == 0:
-                print(f"  {done}/{len(jobs)}", flush=True)
+                print(f"  {done}/{len(jobs)} ({len(failures)} failed)", flush=True)
     if failures:
         raise RuntimeError(f"{len(failures)} downloads failed, e.g. {failures[0]}; rerun to resume")
 
-    with (output / "licenses.csv").open("w", newline="") as file:
+    summary = {split: {"images": 0, **dict.fromkeys(classes, 0)} for split in ("train", "val", "test")}
+    sources = defaultdict(Counter)
+    with (output / "licenses.csv").open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file)
-        writer.writerow(["split", "file", "coco_url", "license", "flickr_url"])
-        writer.writerows(license_rows)
-    result = {"source": "COCO 2017 (annotations CC BY 4.0)", "splits": dict(summary)}
-    (output / "dataset.json").write_text(json.dumps(result, indent=2) + "\n")
+        writer.writerow(["split", "file", "source", "image_url", "license", "original_url", "author", "title"])
+        for image in jobs:
+            writer.writerow((
+                image.split, image.stem, image.source, image.url, image.license,
+                image.original_url, image.author, image.title,
+            ))
+            summary[image.split]["images"] += 1
+            sources[image.source][image.split] += 1
+            for line in image.labels:
+                summary[image.split][classes[int(line.split(maxsplit=1)[0])]] += 1
+    result = {"classes": list(classes), "splits": summary, "source_images": dict(sources)}
+    (output / "dataset.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result
+
+
+def prepare(output: Path, cache: Path, val_fraction: float = 0.1, workers: int = 8) -> dict:
+    return write_dataset(output, coco_examples(cache, val_fraction), CLASSES[:3], workers)

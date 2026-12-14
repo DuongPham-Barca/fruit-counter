@@ -8,21 +8,29 @@ flow in the same order used by the brain-tumor notebook.
 
 import argparse
 import json
+import os
+import sys
 from pathlib import Path
 
-from fruit_counter.model import ModelConfig
-from fruit_counter.train import TrainConfig, train
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
+# Avoids CUDA memory fragmentation, which spills a 4 GB GPU into system RAM. Set before torch loads.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+from fruit_counter.labels import CLASSES
+from fruit_counter.model import ModelConfig
+from fruit_counter.split_fruit import TRAINING_DATASET
+from fruit_counter.train import TrainConfig, train
 
 # ============================================================
 # CONFIGURATION
 # ============================================================
-DATA_DIR = Path("data/datasets/coco-fruit")
-OUTPUT_DIR = Path("outputs/fruit_counter_net_r50_coco_scratch")
+DATA_DIR = TRAINING_DATASET
+OUTPUT_DIR = Path("outputs/fruit_counter_net_r50_fruit10_scratch")
 BACKBONE = "resnet50"
 EPOCHS = 100
-BATCH_SIZE = 2
-ACCUMULATE_GRAD_BATCHES = 4
+BATCH_SIZE = 1
+ACCUMULATE_GRAD_BATCHES = 8
 LEARNING_RATE = 0.01
 NUM_WORKERS = 4
 DEVICE = "cuda"
@@ -42,6 +50,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--workers", type=int, default=NUM_WORKERS)
     parser.add_argument("--device", default=DEVICE)
     parser.add_argument("--no-amp", action="store_true")
+    parser.add_argument("--eval-every", type=int, default=1, help="evaluate on val every N epochs")
+    parser.add_argument("--limit-batches", type=int, help="batches per epoch, for smoke tests")
     parser.add_argument("--resume", nargs="?", const="auto")
     return parser.parse_args()
 
@@ -72,12 +82,14 @@ def main() -> None:
         seed=SEED,
         device=args.device,
         amp=USE_AMP and not args.no_amp,
+        eval_every=args.eval_every,
+        limit_batches=args.limit_batches,
     )
 
     print("=" * 64)
     print("FRUIT DETECTOR TRAINING")
     print(f"Model          : FruitCounterNet ({args.backbone} + FPN)")
-    print("Classes        : background, orange, apple")
+    print(f"Classes        : {', '.join(('background', *CLASSES))}")
     print(f"Dataset        : {args.data}")
     print(f"Epochs         : {args.epochs}")
     print(f"Batch          : {args.batch_size} x {args.accumulate} accumulation")

@@ -17,7 +17,7 @@ import torch
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 from torchvision import tv_tensors
-from torchvision.transforms import v2
+from torchvision.transforms import InterpolationMode, v2
 
 from .labels import CLASSES, model_label
 
@@ -73,9 +73,13 @@ def train_transforms() -> v2.Compose:
         v2.RandomHorizontalFlip(0.5),
         v2.RandomApply([
             v2.RandomAffine(
-                degrees=0, translate=(0.1, 0.1), scale=(0.7, 1.3)
+                degrees=(-30, 30),
+                translate=(0.1, 0.1),
+                scale=(0.7, 1.3),
+                interpolation=InterpolationMode.BILINEAR,
             )
         ], p=0.5),
+        v2.RandomPerspective(distortion_scale=0.15, p=0.2),
         v2.ColorJitter(
             brightness=0.3, contrast=0.3, saturation=0.3, hue=0.02
         ),

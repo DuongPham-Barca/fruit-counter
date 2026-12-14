@@ -16,7 +16,7 @@ from tqdm import tqdm
 
 from .dataset import build_loaders
 from .evaluate import evaluate_loss, evaluate_model
-from .labels import CLASSES
+from .labels import CLASSES, FRUIT_COLORS, checkpoint_classes
 from .model import ModelConfig, build_model
 from .train import (
     RunPaths,
@@ -30,8 +30,6 @@ from .train import (
     set_seed,
     write_run_metadata,
 )
-
-COLORS = {1: (255, 150, 0), 2: (230, 30, 60)}
 
 
 @dataclass
@@ -194,8 +192,8 @@ def _log_predictions(writer, model, dataset, count: int, device, step: int) -> N
             labels, scores = output["labels"][keep].cpu().tolist(), output["scores"][keep].float().cpu().tolist()
             canvas = draw_bounding_boxes(
                 canvas, boxes, width=2,
-                labels=[f"{CLASSES[label - 1]} {score:.2f}" for label, score in zip(labels, scores)],
-                colors=[COLORS[label] for label in labels],
+                labels=[f"{CLASSES[label - 1]} {score:.2f}" for label, score in zip(labels, scores, strict=True)],
+                colors=[FRUIT_COLORS[CLASSES[label - 1]] for label in labels],
             )
         writer.add_image(f"val_predictions/{index}", canvas, step)
 
@@ -240,6 +238,7 @@ def train(
             raise ValueError("Resume config does not match the checkpoint model config")
         model_config = saved_model_config
     model_config = model_config or ModelConfig(backbone=config.backbone)
+    classes = checkpoint_classes(state or {}, model_config.num_classes)
 
     set_seed(config.seed)
     generator = torch.Generator().manual_seed(config.seed)
@@ -272,7 +271,7 @@ def train(
     def make_state(epoch: int) -> dict:
         return {
             "model": model.state_dict(), "optimizer": optimizer.state_dict(), "scaler": scaler.state_dict(),
-            "model_config": model_config.to_dict(), "train_config": asdict(config), "classes": list(CLASSES),
+            "model_config": model_config.to_dict(), "train_config": asdict(config), "classes": list(classes),
             "epoch": epoch, "step": step, "best_map": best_map, "best_val_loss": best_val_loss,
             "rng_state": capture_rng_state(generator),
         }
@@ -293,7 +292,7 @@ def train(
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
                 metrics["val_loss"] = evaluate_loss(model, val_loader, device, config.amp)
-                metrics["val"] = evaluate_model(model, val_loader, device, config.amp)
+                metrics["val"] = evaluate_model(model, val_loader, device, config.amp, classes=classes)
                 for name, value in metrics["val_loss"].items():
                     writer.add_scalar(f"val/{name}", value, epoch + 1)
                 writer.add_scalar("val/mAP50", metrics["val"]["map"], epoch + 1)

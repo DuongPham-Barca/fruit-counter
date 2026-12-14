@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Build the initial orange/apple COCO dataset."""
+"""Build the orange, apple, and banana COCO dataset."""
 
 import argparse
 import json

@@ -32,7 +32,7 @@
 
 Dự án nhận đầu vào là video quay sẵn của một dây chuyền trái cây và thực hiện ba nhiệm vụ:
 
-1. Nhận diện từng quả cam hoặc táo trong mỗi frame.
+1. Nhận diện từng quả thuộc 10 lớp trong mỗi frame.
 2. Theo dõi mỗi quả qua nhiều frame bằng một track ID.
 3. Đếm đúng một lần khi tâm của track đi qua đường đếm theo chiều đã cấu hình.
 
@@ -40,7 +40,7 @@ Dự án nhận đầu vào là video quay sẵn của một dây chuyền trái
 nào, còn dự án phải xác định đồng thời:
 
 - Trái cây nằm ở đâu: bounding box `(x1, y1, x2, y2)`.
-- Trái cây thuộc lớp nào: `orange` hoặc `apple`.
+- Tên lớp trái cây theo bảng ở mục 2.1.
 - Độ tin cậy của dự đoán.
 - Đối tượng ở frame hiện tại tương ứng với đối tượng nào ở frame trước.
 - Đối tượng đã đi qua đường đếm hay chưa.
@@ -72,16 +72,23 @@ Video có annotation + summary.json + events.csv
 | Không áp dụng | 0 | background |
 | 0 | 1 | orange |
 | 1 | 2 | apple |
+| 2 | 3 | banana |
+| 3 | 4 | pear |
+| 4 | 5 | strawberry |
+| 5 | 6 | pineapple |
+| 6 | 7 | watermelon |
+| 7 | 8 | mango |
+| 8 | 9 | lemon |
+| 9 | 10 | peach |
 
-Faster R-CNN luôn dành model label `0` cho background. Vì vậy dataset class `0` phải
-được chuyển thành model label `1`, và dataset class `1` thành model label `2`.
+Faster R-CNN dành model label `0` cho background. Model label của trái cây bằng YOLO ID cộng 1.
 
 ### 2.2. Đầu ra khi đếm video
 
 Một lần chạy video tạo:
 
 - `annotated.mp4`: video có bounding box, class, track ID, đường đếm và tổng số.
-- `summary.json`: metadata video, cấu hình đường đếm, tổng số cam/táo và danh sách event.
+- `summary.json` ghi metadata video, cấu hình đường đếm, số lượng theo lớp và danh sách event.
 - `events.csv`: mỗi dòng là một lần đếm, gồm frame, thời gian, track ID và class.
 
 ### 2.3. Yêu cầu quan trọng
@@ -113,7 +120,8 @@ fruit-counter/
 ├── scripts/
 │   └── train.sh                 Script train/resume nhanh.
 ├── tools/
-│   ├── prepare_coco.py          Chuẩn bị dataset COCO cam/táo.
+│   ├── prepare_coco.py          Đọc nhãn COCO 2017 và tạo dataset YOLO.
+│   ├── prepare_open_images.py   Đọc nhãn và metadata Open Images.
 │   └── count_video.py           Chạy detector + tracker + counter.
 ├── data/
 │   ├── README.md                Quy tắc dữ liệu video thật.
@@ -234,7 +242,7 @@ MultiScaleRoIAlign 7×7
 4 × (Conv2d → GroupNorm → ReLU)
     ↓
 Flatten → Linear(1024) → ReLU
-    ├── Class logits: background/orange/apple
+    ├── Class logits: background + 10 lớp trái cây
     └── Box deltas: 4 giá trị cho mỗi class
 ```
 
@@ -330,8 +338,8 @@ Box head:
 
 Predictor cuối trả:
 
-- `class_logits`: 3 logits cho background, orange, apple.
-- `box_deltas`: 12 số, tương ứng 4 tọa độ × 3 class.
+- `class_logits` có 11 giá trị cho background và 10 lớp trái cây.
+- `box_deltas` có 44 giá trị, tương ứng 4 tọa độ × 11 lớp.
 
 Không thêm Softmax trực tiếp vào head vì CrossEntropyLoss cần raw logits. Khi inference,
 TorchVision Faster R-CNN áp dụng Softmax để tạo class probabilities.
@@ -389,7 +397,7 @@ softmax(z_i) = exp(z_i) / Σ_j exp(z_j)
 ```
 
 Phù hợp với multi-class classification khi chỉ có một lớp đúng. Trong dự án, một
-proposal chỉ có thể là background, orange hoặc apple, nên class head dùng Softmax thông
+proposal thuộc background hoặc một trong 10 lớp trái cây, nên class head dùng Softmax thông
 qua CrossEntropyLoss thay vì nhiều sigmoid độc lập.
 
 RPN chỉ hỏi object/background nên dùng BCE-with-logits, tức sigmoid được tích hợp trong loss.
@@ -420,7 +428,7 @@ nhưng cần nhiều dữ liệu và thời gian train hơn so với fine-tuning
 `YoloDetectionDataset` đọc dữ liệu theo cấu trúc:
 
 ```text
-data/datasets/coco-fruit/
+data/datasets/fruit-10-80-10-10/
 ├── train/
 │   ├── images/
 │   └── labels/
@@ -454,46 +462,29 @@ Mapping nhãn phải được giữ thống nhất:
 ```text
 YOLO 0 (orange) → Faster R-CNN 1
 YOLO 1 (apple)  → Faster R-CNN 2
+YOLO 9 (peach)  → Faster R-CNN 10
 Faster R-CNN 0  → background, không xuất hiện trong file YOLO
 ```
 
 ### 7.2. Dataset hiện có trong repository
 
-Tại thời điểm tài liệu này được tạo, dataset COCO-derived hiện tại có:
+Dataset công khai kết hợp COCO 2017 và Open Images V7. COCO có bounding box của cam,
+táo và chuối. Open Images có bounding box cho cả 10 lớp. Đọc
+`data/datasets/fruit-10-80-10-10/dataset.json` để xem số ảnh và số box theo split.
+`licenses.csv` ghi nguồn và giấy phép nếu bộ ảnh nguồn có file này.
 
-| Split | Số ảnh | Tỷ lệ trên tổng 2.602 ảnh |
-| --- | ---: | ---: |
-| Train | 2.231 | 85,7% |
-| Validation | 247 | 9,5% |
-| Test | 124 | 4,8% |
+### 7.3. Chia 80% train, 10% validation và 10% test
 
-Kích thước dataset đã xử lý khoảng 426 MB; cache COCO khoảng 468 MB. Đây là dữ liệu
-khởi đầu lấy từ COCO, chưa phải dữ liệu dây chuyền thực tế. Số lượng có thể thay đổi nếu
-chạy lại bước chuẩn bị dataset.
-
-### 7.3. Chia 80% train và 20% validation
-
-Quy ước 80/20 thường phù hợp khi chỉ cần train và validation. Để tạo dataset mới với
-20% validation:
+`split-fruit` gom các cặp ảnh và nhãn hiện có từ các split của bộ nguồn, phân bổ lại
+theo tỷ lệ 80/10/10 và đưa vào thư mục mới. Mỗi ảnh được phân nhóm theo lớp hiếm
+nhất trong nhãn của nó để phân bổ các lớp ít ảnh sang cả ba tập.
 
 ```sh
-PYTHONPATH=src python tools/prepare_coco.py \
-  --output data/datasets/coco-fruit-80-20 \
-  --val-fraction 0.2
+PYTHONPATH=src python -m fruit_counter split-fruit
 ```
 
-Nên dùng một thư mục output mới vì ghi đè lên split cũ có thể để lại file thừa. Sau đó
-train với:
-
-```sh
-PYTHONPATH=src python train_model.py \
-  --data data/datasets/coco-fruit-80-20 \
-  --output outputs/fruit_counter_net_r50_80_20
-```
-
-Lưu ý: tool lấy COCO `train2017`, tách một phần làm validation và dùng ảnh liên quan từ
-COCO `val2017` làm test. Vì vậy tỷ lệ cuối trên cả ba split không đúng chính xác 80/20;
-`--val-fraction 0.2` là tỷ lệ tách train/val từ nguồn train.
+Khi tải thêm ảnh vào bộ nguồn, dùng `split-fruit --output <thư-mục-mới>` và truyền
+thư mục đó qua `--data` khi train và evaluate.
 
 Với video dây chuyền thực tế, không nên random từng frame rồi chia. Các frame liền nhau
 rất giống nhau và sẽ gây data leakage. Cách chuẩn hơn là chia theo video hoặc phiên quay:
@@ -504,11 +495,13 @@ rất giống nhau và sẽ gây data leakage. Cách chuẩn hơn là chia theo 
 
 ### 7.4. Augmentation
 
-Chỉ train split có augmentation ngẫu nhiên:
+TorchVision v2 tạo biến thể ngẫu nhiên mỗi lần DataLoader đọc một ảnh trong tập train.
+Ảnh và bounding box được biến đổi cùng nhau. Số ảnh gốc và số mẫu mỗi epoch giữ nguyên.
 
 - Horizontal flip với xác suất 0,5.
-- Translate tối đa 10% và scale trong khoảng 0,7–1,3 với xác suất 0,5.
-- Color jitter: brightness, contrast, saturation và hue.
+- Random affine với xác suất 0,5. Xoay từ −30° đến +30°, dịch tối đa 10% và scale trong khoảng 0,7–1,3.
+- Biến đổi phối cảnh nhẹ với xác suất 0,2 và `distortion_scale=0.15`.
+- Color jitter thay đổi brightness, contrast, saturation và hue.
 - Clamp box vào biên ảnh và loại box nhỏ hơn 2 pixel sau biến đổi.
 - Chuyển pixel về `float32` trong khoảng `[0, 1]`.
 
@@ -567,11 +560,11 @@ validation sau mỗi epoch.
 
 ### 8.3. Gradient accumulation
 
-Với `batch_size=2` và `accumulate=4`, code chạy bốn forward/backward nhỏ rồi mới gọi
+Với `batch_size=1` và `accumulate=8`, code chạy tám forward/backward nhỏ rồi mới gọi
 optimizer một lần:
 
 ```text
-effective batch = batch_size × accumulate = 2 × 4 = 8 ảnh
+effective batch = batch_size × accumulate = 1 × 8 = 8 ảnh
 ```
 
 Loss được chia cho `accumulate` trước khi backward để gradient có scale hợp lý. Kỹ thuật
@@ -587,14 +580,14 @@ Nếu gặp loss `NaN/Inf`, batch đó bị bỏ qua; quá nhiều batch lỗi l
 Tắt AMP để debug:
 
 ```sh
-PYTHONPATH=src python train_model.py --no-amp
+python train_model.py --no-amp
 ```
 
 ### 8.5. Resize ảnh trong detector
 
-Trong lúc train, cạnh ngắn được chọn ngẫu nhiên từ `416, 448, 480, 512`; cạnh dài bị
-giới hạn ở 912 pixel. Multi-scale training giúp mô hình bền hơn với thay đổi kích thước.
-Khi inference, TorchVision dùng kích thước xác định từ cấu hình, không random như train.
+Cạnh ngắn của ảnh luôn được resize về `512` (train và inference); cạnh dài bị giới hạn ở 912 pixel.
+Kích thước cố định giúp bộ nhớ GPU ổn định, tránh phân mảnh VRAM trên card 4 GB. Có thể truyền
+nhiều giá trị qua `--min-size` để bật multi-scale training nếu GPU đủ VRAM.
 
 ---
 
@@ -628,7 +621,7 @@ Smooth L1, ít nhạy với outlier hơn MSE.
 
 ### 9.3. ROI classification loss
 
-Mỗi proposal được phân vào một trong ba lớp `background/orange/apple` bằng cross
+Mỗi proposal được phân vào background hoặc một trong 10 lớp trái cây bằng cross
 entropy. Nếu logits là `z_k`:
 
 ```text
@@ -707,13 +700,13 @@ recall    = TP / (TP + FN)
 - Precision cao: ít báo nhầm trái cây.
 - Recall cao: ít bỏ sót trái cây.
 - Trong project, precision/recall được tính ở confidence threshold 0,5 và IoU 0,5.
-- `precision_macro` và `recall_macro` là trung bình không trọng số của orange và apple.
+- `precision_macro` và `recall_macro` lấy trung bình không trọng số của các lớp trái cây.
 
 ### 11.3. AP50 và mAP50
 
 AP50 là diện tích dưới đường precision–recall của từng class ở IoU 0,5. Tất cả dự đoán
 mà model xuất ra được xếp hạng theo confidence để tạo đường cong. `mAP50` là trung bình
-AP50 của orange và apple có ground truth.
+AP50 của các lớp có ground truth.
 
 Checkpoint chính `best_map50.pt` được chọn theo mAP50 cao nhất, không theo train loss.
 
@@ -750,10 +743,10 @@ Validation hiện chạy hai pass: một pass lấy loss và một pass inferenc
 
 ## 12. TensorBoard
 
-Khởi động TensorBoard từ repository root:
+Khởi động TensorBoard từ repository root trong terminal đã kích hoạt `.venv`:
 
 ```sh
-tensorboard --logdir outputs/fruit_counter_net_r50_coco_scratch/logs/tensorboard
+tensorboard --logdir outputs/fruit_counter_net_r50_fruit10_scratch-version/logs/tensorboard
 ```
 
 Sau đó mở địa chỉ TensorBoard in trên terminal, thường là `http://localhost:6006`.
@@ -827,18 +820,10 @@ Gradient mới tích lũy nhưng chưa đủ để thực hiện optimizer step 
 
 ### 13.4. Resume đúng cách
 
-Tiếp tục run mặc định:
+Tiếp tục run từ checkpoint gần nhất:
 
 ```sh
-PYTHONPATH=src python train_model.py --resume
-```
-
-Hoặc chỉ rõ checkpoint:
-
-```sh
-PYTHONPATH=src python train_model.py \
-  --output outputs/fruit_counter_net_r50_coco_scratch \
-  --resume outputs/fruit_counter_net_r50_coco_scratch/checkpoints/last.pt
+python train_model.py --epochs 100 --batch-size 2 --output outputs/fruit_counter_net_r50_fruit10_scratch-version --resume outputs/fruit_counter_net_r50_fruit10_scratch-version/checkpoints/last.pt
 ```
 
 Khi resume phải dùng lại dataset, batch size, accumulation, LR, optimizer-related config,
@@ -881,7 +866,7 @@ Giá trị mặc định trong `LineCounter`:
 | `max_missing` | 30 frame | Thời gian giữ track bị mất |
 
 Class của track được quyết định bằng tổng phiếu có trọng số confidence qua các frame,
-giảm hiện tượng nhãn orange/apple nhấp nháy.
+giảm hiện tượng nhãn thay đổi giữa các frame.
 
 ### 14.3. Logic đếm qua đường
 
@@ -946,68 +931,54 @@ python -m pip install -e '.[dev]' --no-build-isolation
 
 ### 15.3. Chuẩn bị dataset
 
-Mặc định khoảng 90/10 trên nguồn COCO train:
+Hai lệnh sau chuẩn bị bộ ảnh nguồn và tạo bộ train/validation/test theo tỷ lệ 80/10/10.
 
 ```sh
-PYTHONPATH=src python tools/prepare_coco.py \
-  --output data/datasets/coco-fruit
-```
-
-Tạo bản 80/20:
-
-```sh
-PYTHONPATH=src python tools/prepare_coco.py \
-  --output data/datasets/coco-fruit-80-20 \
-  --val-fraction 0.2
+PYTHONPATH=src python -m fruit_counter prepare-fruit
+PYTHONPATH=src python -m fruit_counter split-fruit
 ```
 
 ### 15.4. Train
 
-Kích hoạt môi trường, sau đó train bằng CLI:
+Từ thư mục gốc, kích hoạt môi trường trong mỗi terminal cần dùng:
 
 ```sh
 source .venv/bin/activate
-
-fruit-counter train \
-  --data data/datasets/coco-fruit \
-  --output outputs/fruit_counter_net_r50_coco_scratch \
-  --backbone resnet50 \
-  --epochs 100 \
-  --batch-size 2 \
-  --accumulate 4 \
-  --lr 0.01 \
-  --workers 4 \
-  --device cuda
 ```
+
+Train mới:
+
+```sh
+python train_model.py --epochs 100 --batch-size 2 --output outputs/fruit_counter_net_r50_fruit10_scratch-version
+```
+
+Dataset mặc định là `data/datasets/fruit-10-80-10-10` và device mặc định là CUDA.
+Checkpoint được lưu tại `outputs/fruit_counter_net_r50_fruit10_scratch-version/checkpoints/`.
 
 Xem mọi option:
 
 ```sh
-fruit-counter train --help
+python train_model.py --help
 ```
 
 ### 15.5. Resume
 
 ```sh
-fruit-counter train \
-  --data data/datasets/coco-fruit \
-  --output outputs/fruit_counter_net_r50_coco_scratch \
-  --backbone resnet50 \
-  --epochs 100 \
-  --batch-size 2 \
-  --accumulate 4 \
-  --lr 0.01 \
-  --workers 4 \
-  --device cuda \
-  --resume outputs/fruit_counter_net_r50_coco_scratch/checkpoints/last.pt
+python train_model.py --epochs 100 --batch-size 2 --output outputs/fruit_counter_net_r50_fruit10_scratch-version --resume outputs/fruit_counter_net_r50_fruit10_scratch-version/checkpoints/last.pt
+```
+
+Mở TensorBoard trong terminal khác (sau khi kích hoạt `.venv`):
+
+```sh
+tensorboard --logdir outputs/fruit_counter_net_r50_fruit10_scratch-version/logs/tensorboard
 ```
 
 ### 15.6. Evaluate
 
 ```sh
 PYTHONPATH=src python evaluate_model.py \
-  --data data/datasets/coco-fruit \
-  --weights outputs/fruit_counter_net_r50_coco_scratch/checkpoints/best_map50.pt \
+  --data data/datasets/fruit-10-80-10-10 \
+  --weights outputs/fruit_counter_net_r50_fruit10_scratch-version/checkpoints/best_map50.pt \
   --split test \
   --device cuda
 ```
@@ -1017,7 +988,7 @@ PYTHONPATH=src python evaluate_model.py \
 ```sh
 PYTHONPATH=src python tools/count_video.py \
   input/video.mp4 \
-  outputs/fruit_counter_net_r50_coco_scratch/checkpoints/best_map50.pt \
+  outputs/fruit_counter_net_r50_fruit10_scratch-version/checkpoints/best_map50.pt \
   --output outputs/count_video_01 \
   --device cuda \
   --width 640 \
@@ -1031,7 +1002,7 @@ Tương đương bằng package CLI:
 ```sh
 fruit-counter count \
   --input input/video.mp4 \
-  --weights outputs/fruit_counter_net_r50_coco_scratch/checkpoints/best_map50.pt \
+  --weights outputs/fruit_counter_net_r50_fruit10_scratch-version/checkpoints/best_map50.pt \
   --output outputs/count_video_01 \
   --direction ltr
 ```
@@ -1045,7 +1016,7 @@ fruit-counter count \
 Một work directory có dạng:
 
 ```text
-outputs/fruit_counter_net_r50_coco_scratch/
+outputs/fruit_counter_net_r50_fruit10_scratch-version/
 ├── checkpoints/
 │   ├── last.pt
 │   ├── best_map50.pt
@@ -1186,7 +1157,7 @@ ffprobe -version
 ### 19.1. Giới hạn
 
 - Model train từ random initialization nên cần nhiều dữ liệu hơn pretrained transfer learning.
-- COCO orange/apple khác miền dây chuyền: góc camera, ánh sáng, motion blur và che khuất.
+- Ảnh COCO và Open Images có góc camera, ánh sáng, motion blur và che khuất khác video dây chuyền.
 - Metric detector không trực tiếp đo count accuracy của cả video.
 - Tracker chỉ dựa trên motion và IoU, chưa có appearance ReID.
 - Chưa có calibration confidence, PR curve hoặc COCO mAP@[0.5:0.95].

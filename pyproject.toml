@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fruit-counter"
 version = "0.1.0"
-description = "Count apples and oranges crossing a line in prerecorded conveyor videos"
+description = "Count ten fruit classes crossing a line in prerecorded conveyor videos"
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.26",

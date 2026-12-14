@@ -1,4 +1,4 @@
-"""FruitCounterNet architecture for orange/apple detection.
+"""FruitCounterNet architecture for fruit detection.
 
 The project intentionally declares every trainable CNN block here so the model can be
 read in the same order as a textbook diagram:
@@ -7,7 +7,7 @@ read in the same order as a textbook diagram:
 
 FruitCounterNet is based on the two-stage Faster R-CNN design. Its final heads return
 logits: BCE-with-logits is used for RPN objectness, cross-entropy for the mutually
-exclusive background/orange/apple classes, and softmax during inference. Therefore an
+exclusive background and fruit classes, and softmax during inference. Therefore an
 explicit sigmoid does not belong in the class head.
 """
 
@@ -241,7 +241,7 @@ class FruitBoxHead(nn.Module):
 
 
 class FruitPredictor(nn.Module):
-    """Output raw logits for three classes and class-specific box deltas."""
+    """Output raw class logits and class-specific box deltas."""
 
     def __init__(self, in_features: int, num_classes: int) -> None:
         super().__init__()
@@ -257,7 +257,7 @@ class FruitPredictor(nn.Module):
 class ModelConfig:
     backbone: str = "resnet50"
     num_classes: int = len(CLASSES) + 1
-    min_size: tuple[int, ...] = (416, 448, 480, 512)
+    min_size: tuple[int, ...] = (512,)
     max_size: int = 912
     box_batch_size_per_image: int = 256
     anchor_sizes: tuple[int, ...] = (16, 32, 64, 128, 256)

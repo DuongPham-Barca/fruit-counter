@@ -39,13 +39,15 @@ class DetectionEvaluator:
         self,
         iou_threshold: float = 0.5,
         score_threshold: float = 0.5,
+        classes: tuple[str, ...] = CLASSES,
     ) -> None:
         self.iou_threshold = iou_threshold
         self.score_threshold = score_threshold
+        self.classes = classes
         self._scores = defaultdict(list)
         self._matches = defaultdict(list)
         self._ground_truth = defaultdict(int)
-        size = len(CLASSES) + 1
+        size = len(classes) + 1
         self._confusion = np.zeros((size, size), dtype=np.int64)
 
     def _update_confusion(
@@ -96,13 +98,15 @@ class DetectionEvaluator:
         pred_labels = prediction["labels"].detach().cpu()
         true_boxes = target["boxes"].detach().float().cpu()
         true_labels = target["labels"].detach().cpu()
+        if len(true_labels) and (true_labels.min() < 1 or true_labels.max() > len(self.classes)):
+            raise ValueError("Dataset contains a label outside the detector's class vocabulary")
 
         self._update_confusion(
             pred_boxes, pred_scores, pred_labels, true_boxes, true_labels
         )
 
         # AP uses all model predictions, ranked globally by confidence.
-        for label in range(1, len(CLASSES) + 1):
+        for label in range(1, len(self.classes) + 1):
             truth = true_boxes[true_labels == label]
             self._ground_truth[label] += len(truth)
             keep = pred_labels == label
@@ -126,7 +130,7 @@ class DetectionEvaluator:
     def summary(self) -> dict:
         per_class = {}
         macro_precision, macro_recall = [], []
-        for label, name in enumerate(CLASSES, start=1):
+        for label, name in enumerate(self.classes, start=1):
             total = self._ground_truth[label]
             scores = np.asarray(self._scores[label])
             matches = np.asarray(self._matches[label], dtype=bool)
@@ -179,7 +183,7 @@ class DetectionEvaluator:
             "recall": float(np.mean(macro_recall)),
             "classes": per_class,
             "confusion_matrix": {
-                "labels": ["background", *CLASSES],
+                "labels": ["background", *self.classes],
                 "rows": "ground_truth",
                 "columns": "prediction",
                 "matrix": self._confusion.tolist(),
@@ -188,10 +192,12 @@ class DetectionEvaluator:
 
 
 @torch.inference_mode()
-def evaluate_model(model, loader, device: torch.device, amp: bool = True) -> dict:
+def evaluate_model(
+    model, loader, device: torch.device, amp: bool = True, *, classes: tuple[str, ...] = CLASSES,
+) -> dict:
     """Run inference and calculate detection-quality metrics."""
     model.eval()
-    evaluator = DetectionEvaluator()
+    evaluator = DetectionEvaluator(classes=classes)
     for images, targets in loader:
         images = [image.to(device, non_blocking=True) for image in images]
         with torch.autocast(

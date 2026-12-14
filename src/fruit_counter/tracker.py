@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+from .labels import CLASSES
+
 
 @dataclass(frozen=True)
 class Detection:
@@ -164,7 +166,7 @@ class LineCounter:
         min_iou: float = 0.2,
         min_hits: int = 2,
         max_missing: int = 30,
-        labels: tuple[str, ...] = ("orange", "apple"),
+        labels: tuple[str, ...] = CLASSES,
     ) -> None:
         if direction not in {"ltr", "rtl"}:
             raise ValueError("direction must be 'ltr' or 'rtl'")

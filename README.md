@@ -2,7 +2,7 @@
 
 Full Vietnamese project documentation: [TAI_LIEU_DU_AN.md](TAI_LIEU_DU_AN.md).
 
-Train FruitCounterNet from random initialization, track oranges and apples in prerecorded
+Train FruitCounterNet from random initialization, track ten fruit classes in prerecorded
 conveyor video, and count confirmed tracks crossing a configured line. FruitCounterNet
 is the project's custom detector based on the two-stage Faster R-CNN design.
 
@@ -58,17 +58,35 @@ Data uses YOLO text layout:
     └── labels/
 ```
 
-Each label is `class cx cy width height`, normalized to 0..1. Class 0 is orange
-and class 1 is apple. A missing label file represents a background image.
+Each label is `class cx cy width height`, normalized to 0..1.
+A missing label file represents a background image.
 
-Build the initial COCO-derived dataset:
+| YOLO ID | Fruit |
+| --- | --- |
+| 0 | Orange |
+| 1 | Apple |
+| 2 | Banana |
+| 3 | Pear |
+| 4 | Strawberry |
+| 5 | Pineapple |
+| 6 | Watermelon |
+| 7 | Mango |
+| 8 | Lemon |
+| 9 | Peach |
+
+Run these commands from the repository root to prepare the combined dataset and create an 80/10/10 split.
 
 ```sh
-PYTHONPATH=src python tools/prepare_coco.py --output data/datasets/coco-fruit
+PYTHONPATH=src python -m fruit_counter prepare-fruit --workers 16
+PYTHONPATH=src python -m fruit_counter split-fruit
 ```
 
-COCO is only a starting point. Accuracy for the real application must be measured on
-conveyor footage split by recording session, not randomly by individual frames.
+The command downloads the selected fruit images and writes YOLO labels under
+`data/datasets/fruit-10`. It reuses completed downloads on subsequent runs.
+`split-fruit` creates `data/datasets/fruit-10-80-10-10` from locally available pairs,
+allocating 80% to train, 10% to validation, and 10% to test. Use a new `--output`
+when rebuilding the split after adding images. `dataset.json` lists class and image
+counts. See the [data notes](data/README.md) for source labels and split rules.
 
 ## Model architecture
 
@@ -89,69 +107,59 @@ RGB image
 ```
 
 RPN objectness uses BCE-with-logits, which includes the sigmoid operation internally.
-The orange/apple/background classes are mutually exclusive, so the final class head
-uses Softmax rather than independent sigmoid outputs.
+The class head uses Softmax over ten fruit classes and background.
 
 Every detector weight starts from random initialization. No pretrained backbone or
 detector checkpoint is downloaded.
 
 ## Train
 
-Activate the environment once, then start training from the repository root:
+From the repository root, activate the environment in each terminal you use:
 
 ```sh
 source .venv/bin/activate
-
-fruit-counter train \
-  --data data/datasets/coco-fruit \
-  --output outputs/fruit_counter_net_r50_coco_scratch \
-  --backbone resnet50 \
-  --epochs 100 \
-  --batch-size 2 \
-  --accumulate 4 \
-  --lr 0.01 \
-  --workers 4 \
-  --device cuda
 ```
 
-Resume an interrupted run with the same settings and its last checkpoint:
+Start a fresh run:
 
 ```sh
-fruit-counter train \
-  --data data/datasets/coco-fruit \
-  --output outputs/fruit_counter_net_r50_coco_scratch \
-  --backbone resnet50 \
-  --epochs 100 \
-  --batch-size 2 \
-  --accumulate 4 \
-  --lr 0.01 \
-  --workers 4 \
-  --device cuda \
-  --resume outputs/fruit_counter_net_r50_coco_scratch/checkpoints/last.pt
+python train_model.py --epochs 100 --output outputs/fruit_counter_net_r50_fruit10_scratch-version
 ```
 
-Monitor training:
+The default dataset is `data/datasets/fruit-10-80-10-10` and the default device is CUDA.
+Checkpoints are saved under `outputs/fruit_counter_net_r50_fruit10_scratch-version/checkpoints/`.
+Resume an interrupted run from `last.pt`:
 
 ```sh
-tensorboard --logdir outputs/fruit_counter_net_r50_coco_scratch/logs/tensorboard
+python train_model.py --epochs 100 --output outputs/fruit_counter_net_r50_fruit10_scratch-version --resume outputs/fruit_counter_net_r50_fruit10_scratch-version/checkpoints/last.pt
+```
+
+Use `python train_model.py --help` to see optional overrides.
+
+Monitor training in a second terminal:
+
+```sh
+tensorboard --logdir outputs/fruit_counter_net_r50_fruit10_scratch-version/logs/tensorboard
 ```
 
 The terminal displays a `tqdm` progress bar for every epoch with the current loss,
 epoch-average loss, learning rate, batch speed, and estimated remaining time.
 
 TensorBoard records training loss components, validation loss components, mAP50,
-per-class precision/recall, macro precision/recall, a background/orange/apple confusion
+per-class precision/recall, macro precision/recall, a background and fruit-class confusion
 matrix, learning rate, gradient norm, GPU memory, speed, and annotated validation images.
 Precision, recall, and the confusion matrix use confidence ≥ 0.5 and IoU ≥ 0.5.
 
 Resume restores model, optimizer, AMP scaler, Python/NumPy/PyTorch RNG and data-loader
 generator state. Changes to data, batch size, accumulation, optimizer or seed are
 rejected instead of silently changing the experiment.
+Start a new training run for the 10-class model. Older orange/apple checkpoints
+retain their original class mapping when counting video.
 
 ## Run artifacts
 
 ```text
-outputs/fruit_counter_net_r50_coco_scratch/
+outputs/fruit_counter_net_r50_fruit10_scratch-version/
 ├── run_metadata.json
 ├── checkpoints/
 │   ├── best_map50.pt
@@ -174,7 +182,7 @@ Evaluate the best checkpoint on the held-out test split:
 
 ```sh
 PYTHONPATH=src python evaluate_model.py \
-  --weights outputs/fruit_counter_net_r50_coco_scratch/checkpoints/best_map50.pt \
+  --weights outputs/fruit_counter_net_r50_fruit10_scratch-version/checkpoints/best_map50.pt \
   --split test
 ```
 
@@ -185,7 +193,7 @@ mAP@[0.50:0.95] evaluator should be added before publishing benchmark results.
 
 ```sh
 PYTHONPATH=src python tools/count_video.py video.mp4 \
-  outputs/fruit_counter_net_r50_coco_scratch/checkpoints/best_map50.pt \
+  outputs/fruit_counter_net_r50_fruit10_scratch-version/checkpoints/best_map50.pt \
   --output outputs/count
 ```
 
