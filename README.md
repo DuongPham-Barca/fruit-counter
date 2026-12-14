@@ -4,6 +4,10 @@
 
 > **Kết quả run 40 epoch:** mAP50 tốt nhất trên tập validation đạt **29,42%** ở epoch 38; validation loss thấp nhất là **0,4617** ở epoch 40. Đây là kết quả validation của một run cụ thể, chưa phải kết quả trên tập test hay benchmark video.
 
+![Biểu đồ train loss, validation loss và mAP50 trong TensorBoard](assets/tensorboard/scalars_epoch40.png)
+
+*Ảnh chụp tab Scalars của TensorBoard sau epoch 40. Đường đậm dùng smoothing 0,6; các số trong bảng kết quả bên dưới lấy từ log gốc.*
+
 ## Nội dung
 
 - [Cách hoạt động](#cách-hoạt-động)
@@ -176,6 +180,16 @@ Truy cập <http://localhost:6006>. Các lần resume tạo nhiều event file t
 Trong terminal, `loss` trên thanh `tqdm` là **batch vừa chạy**, còn `avg_loss` là trung bình từ đầu epoch đến thời điểm đó. Dòng `epoch N done: loss ...` là trung bình **cả epoch**. `step` trong TensorBoard/JSONL là số lần cập nhật optimizer, không phải số batch. Trường `epoch` trong `metrics.jsonl` đánh số từ **0**; `epoch: 39` là epoch thứ **40**. Các trường `val` và `val_loss` chỉ có ở epoch được validation. `seconds` là thời gian train một epoch, chưa gồm validation và lưu checkpoint.
 
 Validation chạy sau khi thanh train của epoch kết thúc, nên terminal có thể trông như đứng vài phút ở epoch cuối. Trong run này, epoch 40 hoàn tất train lúc 15:10:51 UTC ngày 13/12/2026; kết quả validation và checkpoint được ghi lúc khoảng 15:13:50 UTC.
+
+### Ảnh validation từ TensorBoard
+
+Hai ảnh dưới đây được xuất trực tiếp từ event file của **epoch 40**. Trong ảnh dự đoán, box trắng là nhãn thật; box màu là dự đoán của model kèm lớp và confidence.
+
+![Ảnh dự đoán validation của TensorBoard tại epoch 40](assets/tensorboard/validation_prediction_epoch40.png)
+
+![Confusion matrix validation của TensorBoard tại epoch 40](assets/tensorboard/confusion_matrix_epoch40.png)
+
+*Confusion matrix có hàng là nhãn thật, cột là nhãn dự đoán. Hàng `background` chứa các detection dư; cột `background` chứa các quả bị bỏ sót.*
 
 ## Đánh giá và chạy video
 
