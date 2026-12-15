@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw
 
-from fruit_counter.dataset import YoloDetectionDataset, read_yolo_labels, train_transforms
+from fruit_counter.dataset import YoloDetectionDataset, class_repeat_factors, read_yolo_labels, train_transforms
 from fruit_counter.evaluate import DetectionEvaluator, average_precision
 from fruit_counter.labels import CLASSES, LEGACY_CLASSES, checkpoint_classes, class_name, model_label
 from fruit_counter.prepare_coco import select_images, yolo_lines
@@ -100,6 +100,57 @@ class DatasetTests(unittest.TestCase):
                 if mask.sum().item() < 0.9 * (right - left) * (bottom - top):
                     tilted = True
             self.assertTrue(tilted, "expected augmentation to tilt the rectangular fruit at least once")
+
+    def test_repeat_factors_favor_images_with_rare_classes(self):
+        image_classes = [{0}] * 8 + [{0, 7}, set()]
+        factors = class_repeat_factors(image_classes, threshold=0.5)
+        self.assertEqual(factors[0], 1.0)  # class 0 is in 90% of images
+        self.assertEqual(factors[9], 1.0)  # background-only image
+        self.assertAlmostEqual(factors[8], (0.5 / 0.1) ** 0.5)  # class 7 is in 10%
+        self.assertEqual(class_repeat_factors([], 0.5), [])
+
+    def test_image_classes_reads_label_files_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_dataset(root, {"a": "0 0.5 0.5 0.2 0.4\n7 0.3 0.3 0.1 0.1\n", "b": ""})
+            dataset = YoloDetectionDataset(root, "train")
+            by_name = {p.stem: ids for p, ids in zip(dataset.images, dataset.image_classes(), strict=True)}
+            self.assertEqual(by_name["a"], {0, 7})
+            self.assertEqual(by_name["b"], set())
+
+    def test_rotation_limit_is_configurable(self):
+        with tempfile.TemporaryDirectory() as directory, torch.random.fork_rng(devices=[]):
+            root = Path(directory)
+            write_dataset(root, {"fruit": "9 0.5 0.5 0.32 0.22\n"})
+            fixture = Image.new("RGB", (200, 100))
+            ImageDraw.Draw(fixture).rectangle((68, 39, 131, 60), fill="white")
+            fixture.save(root / "train" / "images" / "fruit.jpg")
+            dataset = YoloDetectionDataset(root, "train", train_transforms(rotate_degrees=0.0))
+            torch.manual_seed(3)
+            for _ in range(16):
+                image, target = dataset[0]
+                mask = image[0] > 0.35
+                rows, columns = mask.nonzero(as_tuple=True)
+                area = (columns.max() + 1 - columns.min()) * (rows.max() + 1 - rows.min())
+                self.assertGreater(mask.sum().item(), 0.9 * area.item())  # never tilted
+
+    def test_strong_augmentation_keeps_boxes_matched_to_labels(self):
+        with tempfile.TemporaryDirectory() as directory, torch.random.fork_rng(devices=[]):
+            root = Path(directory)
+            write_dataset(root, {"fruit": "0 0.3 0.5 0.2 0.3\n4 0.7 0.5 0.2 0.3\n"})
+            Image.new("RGB", (200, 100), "gray").save(root / "train" / "images" / "fruit.jpg")
+            dataset = YoloDetectionDataset(root, "train", train_transforms(strong=True))
+            torch.manual_seed(5)
+            sizes = set()
+            for _ in range(60):
+                image, target = dataset[0]
+                sizes.add(tuple(image.shape[1:]))
+                boxes, labels = target["boxes"], target["labels"]
+                self.assertEqual(len(boxes), len(labels))
+                self.assertTrue(set(labels.tolist()) <= {1, 5})
+                self.assertTrue((boxes[:, 2] > boxes[:, 0]).all() and (boxes[:, 3] > boxes[:, 1]).all())
+                self.assertTrue((boxes >= 0).all() and (boxes[:, 2] <= image.shape[2]).all())
+            self.assertGreater(len(sizes), 1)  # zoom-out / crop changed the canvas
 
     def test_label_mapping(self):
         self.assertEqual(model_label(0), 1)

@@ -93,6 +93,33 @@ class TrainingRunTests(unittest.TestCase):
                 2,
             )
 
+    def test_balanced_sampling_and_init_from_start_a_fresh_schedule(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_dataset(root / "data")
+            model_config = ModelConfig(backbone="resnet18", min_size=(96,), max_size=128,
+                                       anchor_sizes=(8, 16, 32, 64, 128))
+            first = TrainConfig(data=str(root / "data"), output=str(root / "first"), backbone="resnet18",
+                                epochs=1, batch_size=2, accumulate=1, workers=0, device="cpu", vis_images=0)
+            train(first, model_config)
+
+            second = TrainConfig(data=str(root / "data"), output=str(root / "second"), backbone="resnet18",
+                                 epochs=1, batch_size=2, accumulate=1, workers=0, device="cpu", vis_images=0,
+                                 balance_threshold=0.5, rotate_degrees=5.0,
+                                 init_from=str(root / "first" / "checkpoints" / "last.pt"))
+            train(second, model_config)
+            last = load_checkpoint(root / "second" / "checkpoints" / "last.pt")
+            self.assertEqual((last["epoch"], last["step"]), (0, 2))  # schedule restarted, not resumed
+            metadata = json.loads((root / "second" / "run_metadata.json").read_text())
+            self.assertIsNone(metadata["pretrained_weights"])
+            self.assertEqual(metadata["train"]["balance_threshold"], 0.5)
+
+            missing = TrainConfig(data=str(root / "data"), output=str(root / "third"), backbone="resnet18",
+                                  epochs=1, batch_size=2, accumulate=1, workers=0, device="cpu",
+                                  init_from=str(root / "nope.pt"))
+            with self.assertRaises(FileNotFoundError):
+                train(missing, model_config)
+
 
 if __name__ == "__main__":
     unittest.main()

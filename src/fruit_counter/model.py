@@ -1,7 +1,6 @@
-"""FruitCounterNet architecture for fruit detection.
+"""Fruit detector factory and the two-stage FruitCounterNet architecture.
 
-The project intentionally declares every trainable CNN block here so the model can be
-read in the same order as a textbook diagram:
+The one-stage alternative is defined in mobile_fcos.py. The ResNet path is:
 
     image -> ResNet CNN -> FPN -> RPN -> RoIAlign -> box CNN -> class/box outputs
 
@@ -13,7 +12,6 @@ explicit sigmoid does not belong in the class head.
 
 from dataclasses import asdict, dataclass
 
-import torch
 from torch import Tensor, nn
 from torchvision.models.detection import FasterRCNN as TorchvisionFasterRCNN
 from torchvision.models.detection.anchor_utils import AnchorGenerator
@@ -22,6 +20,7 @@ from torchvision.ops import MultiScaleRoIAlign
 from torchvision.ops.feature_pyramid_network import LastLevelMaxPool
 
 from .labels import CLASSES
+from .mobile_fcos import MobileBackbone, MobileFruitFCOS, MobileFruitHead
 
 
 def group_norm(channels: int, groups: int = 32) -> nn.GroupNorm:
@@ -113,6 +112,7 @@ BACKBONES = {
     "resnet34": (BasicBlock, (3, 4, 6, 3)),
     "resnet50": (Bottleneck, (3, 4, 6, 3)),
 }
+MODEL_CHOICES = (*BACKBONES, "mobile_fcos")
 
 
 class ResNetBackbone(nn.Module):
@@ -263,10 +263,14 @@ class ModelConfig:
     anchor_sizes: tuple[int, ...] = (16, 32, 64, 128, 256)
     aspect_ratios: tuple[float, ...] = (0.75, 1.0, 1.33)
     group_norm_groups: int = 32
-    fpn_channels: int = 256
+    fpn_channels: int | None = None
     box_score_thresh: float = 0.05
     box_nms_thresh: float = 0.5
     detections_per_image: int = 100
+
+    def __post_init__(self):
+        if self.fpn_channels is None:
+            self.fpn_channels = 96 if self.backbone == "mobile_fcos" else 256
 
     @classmethod
     def from_dict(cls, values: dict) -> "ModelConfig":
@@ -289,11 +293,14 @@ class FruitCounterNet(TorchvisionFasterRCNN):
 
 
 def build_backbone(config: ModelConfig) -> BackboneWithFPN:
-    """Build explicit ResNet stages and connect their outputs to an FPN."""
-    if config.backbone not in BACKBONES:
-        raise ValueError(f"backbone must be one of {sorted(BACKBONES)}")
-    block, depths = BACKBONES[config.backbone]
-    body = ResNetBackbone(block, depths, config.group_norm_groups)
+    """Connect the four CNN stages to the feature pyramid."""
+    if config.backbone == "mobile_fcos":
+        body = MobileBackbone()
+    elif config.backbone in BACKBONES:
+        block, depths = BACKBONES[config.backbone]
+        body = ResNetBackbone(block, depths, config.group_norm_groups)
+    else:
+        raise ValueError(f"backbone must be one of {MODEL_CHOICES}")
     return BackboneWithFPN(
         body,
         return_layers={"layer1": "0", "layer2": "1", "layer3": "2", "layer4": "3"},
@@ -304,9 +311,25 @@ def build_backbone(config: ModelConfig) -> BackboneWithFPN:
     )
 
 
-def build_model(config: ModelConfig | None = None) -> FruitCounterNet:
-    """Assemble the complete FruitCounterNet detector."""
+def build_model(config: ModelConfig | None = None) -> FruitCounterNet | MobileFruitFCOS:
+    """Build either detector from random weights, including every backbone layer."""
     config = config or ModelConfig()
+    if config.backbone == "mobile_fcos":
+        backbone = build_backbone(config)
+        # FCOS uses a single reference point per location. Its size is the grid
+        # stride, independent of the scales and aspect ratios used by the RPN.
+        strides = (4, 8, 16, 32, 64)
+        points = AnchorGenerator(tuple((s,) for s in strides), ((1.0,),) * len(strides))
+        fruits = config.num_classes - 1
+        return MobileFruitFCOS(
+            backbone, num_classes=fruits,
+            head=MobileFruitHead(backbone.out_channels, fruits),
+            anchor_generator=points, size_divisible=strides[-1],
+            min_size=config.min_size, max_size=config.max_size,
+            score_thresh=config.box_score_thresh, nms_thresh=config.box_nms_thresh,
+            detections_per_img=config.detections_per_image,
+        )
+
     if len(config.anchor_sizes) != 5:
         raise ValueError("anchor_sizes needs one size per FPN level (5 values)")
 

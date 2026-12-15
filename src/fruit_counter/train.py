@@ -19,7 +19,7 @@ class TrainConfig:
     data: str
     output: str
     backbone: str = "resnet50"
-    epochs: int = 100
+    epochs: int = 40
     batch_size: int = 2
     accumulate: int = 4
     lr: float | None = None
@@ -32,7 +32,7 @@ class TrainConfig:
     seed: int = 0
     device: str = "cuda"
     amp: bool = True
-    eval_every: int = 1
+    eval_every: int = 2
     save_every: int = 0
     log_every: int = 20
     vis_images: int = 4
@@ -40,6 +40,11 @@ class TrainConfig:
     limit_batches: int | None = None
     train_split: str = "train"
     val_split: str = "val"
+    rotate_degrees: float = 10.0
+    balance_threshold: float = 0.0
+    strong_augment: bool = False
+    init_from: str | None = None
+    group_by_aspect: bool = False
 
     @property
     def effective_batch(self) -> int:
@@ -54,6 +59,8 @@ class TrainConfig:
             raise ValueError("epochs must be positive")
         if self.batch_size < 1 or self.accumulate < 1:
             raise ValueError("batch_size and accumulate must be positive")
+        if self.group_by_aspect and self.batch_size < 2:
+            raise ValueError("group_by_aspect requires batch_size >= 2")
         if self.workers < 0:
             raise ValueError("workers cannot be negative")
         if self.eval_every < 1 or self.log_every < 1:
@@ -62,6 +69,8 @@ class TrainConfig:
             raise ValueError("save_every cannot be negative")
         if self.base_lr <= 0:
             raise ValueError("learning rate must be positive")
+        if self.rotate_degrees < 0 or self.balance_threshold < 0:
+            raise ValueError("rotate_degrees and balance_threshold cannot be negative")
         if not 0 <= self.min_lr_ratio <= 1:
             raise ValueError("min_lr_ratio must be between 0 and 1")
 

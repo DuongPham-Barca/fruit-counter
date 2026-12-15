@@ -18,10 +18,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["ruff>=0.8"]
+dev = ["ruff>=0.8", "httpx>=0.27"]
+web = ["fastapi>=0.116", "starlette>=0.49.1", "uvicorn>=0.30", "python-multipart>=0.0.20"]
 
 [project.scripts]
 fruit-counter = "fruit_counter.__main__:main"
+fruit-counter-web = "fruit_counter.web:main"
+
+[tool.setuptools.package-data]
+fruit_counter = ["static/*"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

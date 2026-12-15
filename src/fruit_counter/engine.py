@@ -60,11 +60,13 @@ def train_one_epoch(
     total_steps: int,
     writer,
     training_started: float,
+    initial_step: int = 0,
 ) -> EpochResult:
     """Run forward pass, loss, backward pass and optimizer update for one epoch."""
     model.train()
     started = time.time()
     epoch_sums, window_sums, window_batches = {}, {}, 0
+    window_images = 0
     finite_batches, bad_batches, window_started = 0, 0, time.time()
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -106,6 +108,7 @@ def train_one_epoch(
             epoch_sums[name] = epoch_sums.get(name, 0.0) + scalar
             window_sums[name] = window_sums.get(name, 0.0) + scalar
         window_batches += 1
+        window_images += len(images)
         progress.set_postfix(
             loss=f"{loss.item():.4f}",
             avg_loss=f"{epoch_sums['loss_total'] / finite_batches:.4f}",
@@ -136,16 +139,18 @@ def train_one_epoch(
                 writer.add_scalar(f"train/{name}", value / window_batches, step)
             writer.add_scalar("train/lr", lr, step)
             writer.add_scalar("train/grad_norm", float(grad_norm), step)
-            writer.add_scalar("train/images_per_second", window_batches * config.batch_size / max(elapsed, 1e-6), step)
+            writer.add_scalar("train/images_per_second", window_images / max(elapsed, 1e-6), step)
             if device.type == "cuda":
                 writer.add_scalar("train/gpu_peak_memory_gb", torch.cuda.max_memory_allocated(device) / 1e9, step)
-            remaining = (time.time() - training_started) / max(step, 1) * max(total_steps - step, 0)
+            seconds_per_step = (time.time() - training_started) / max(step - initial_step, 1)
+            remaining = seconds_per_step * max(total_steps - step, 0)
             progress.write(
                 f"epoch {epoch + 1}/{config.epochs} step {step}/{total_steps} "
                 f"loss {window_sums['loss_total'] / window_batches:.4f} lr {lr:.5f} "
                 f"eta {_format_seconds(remaining)}",
             )
             window_sums, window_batches, window_started = {}, 0, time.time()
+            window_images = 0
 
     peak = round(torch.cuda.max_memory_allocated(device) / 1e9, 2) if device.type == "cuda" else None
     return EpochResult(
@@ -205,8 +210,33 @@ def _resume_path(path: Path, paths: RunPaths) -> Path:
 def _validate_resume_config(previous: dict | None, current: TrainConfig) -> None:
     if not previous:
         return
-    immutable = ("data", "batch_size", "accumulate", "lr", "momentum", "weight_decay", "warmup_steps", "min_lr_ratio", "max_grad_norm", "train_split", "val_split", "seed")
+    immutable = (
+        "data",
+        "batch_size",
+        "accumulate",
+        "lr",
+        "momentum",
+        "weight_decay",
+        "warmup_steps",
+        "min_lr_ratio",
+        "max_grad_norm",
+        "train_split",
+        "val_split",
+        "seed",
+    )
     changed = [name for name in immutable if name in previous and previous[name] != getattr(current, name)]
+    # Single-image and grouped loaders both retain the final partial batch.
+    # Allow switching between them only when the optimizer schedule is unchanged.
+    switching = (
+        (current.group_by_aspect and previous.get("batch_size") == 1)
+        or (previous.get("group_by_aspect") and current.batch_size == 1)
+    )
+    if (
+        switching
+        and previous.get("batch_size", 0) * previous.get("accumulate", 0) == current.effective_batch
+        and not previous.get("limit_batches") and not current.limit_batches
+    ):
+        changed = [name for name in changed if name not in ("batch_size", "accumulate")]
     if changed:
         details = ", ".join(f"{name}: {previous[name]!r} -> {getattr(current, name)!r}" for name in changed)
         raise ValueError(f"Resume would change training state: {details}")
@@ -228,10 +258,16 @@ def train(
 
     paths = RunPaths.create(Path(config.output))
     if resume is None and (paths.checkpoints / "last.pt").exists():
-        raise ValueError(f"{paths.checkpoints / 'last.pt'} already exists; use --resume auto or choose another output directory")
+        raise ValueError(
+            f"{paths.checkpoints / 'last.pt'} already exists; use --resume auto or choose another output directory"
+        )
     resume = _resume_path(resume, paths) if resume is not None else None
     state = load_checkpoint(resume, map_location="cpu") if resume else None
     if state is not None:
+        if "optimizer" not in state:
+            raise ValueError("Use last.pt or epoch_NNN.pt to resume training. Best checkpoints are for inference.")
+        if state.get("train_config", {}).get("init_from") != config.init_from:
+            raise ValueError("Cannot switch between scratch and warm-start training on resume")
         _validate_resume_config(state.get("train_config"), config)
         saved_model_config = ModelConfig.from_dict(state["model_config"])
         if model_config is not None and model_config != saved_model_config:
@@ -243,7 +279,9 @@ def train(
     set_seed(config.seed)
     generator = torch.Generator().manual_seed(config.seed)
     model = build_model(model_config).to(device)
-    optimizer = torch.optim.SGD(parameter_groups(model, config.weight_decay), lr=config.base_lr, momentum=config.momentum)
+    optimizer = torch.optim.SGD(
+        parameter_groups(model, config.weight_decay), lr=config.base_lr, momentum=config.momentum
+    )
     scaler = torch.amp.GradScaler(device.type, enabled=config.amp and device.type == "cuda")
     train_set, val_set, train_loader, val_loader = build_loaders(config, device, generator)
     batches_per_epoch = min(len(train_loader), config.limit_batches) if config.limit_batches else len(train_loader)
@@ -252,6 +290,15 @@ def train(
     warmup_steps = min(config.warmup_steps, max(1, total_steps // 10))
 
     start_epoch, step, best_map, best_val_loss = 0, 0, -1.0, float("inf")
+    if state is None and config.init_from:
+        # Warm start from this project's own earlier run: weights only, fresh
+        # optimizer and schedule. Not pretrained data from outside the project.
+        previous = load_checkpoint(Path(config.init_from), map_location="cpu")
+        if checkpoint_classes(previous, model_config.num_classes) != tuple(classes):
+            raise ValueError("init_from checkpoint classes do not match this run")
+        model.load_state_dict(previous["model"])
+        print(f"initialized weights from {config.init_from}", flush=True)
+        del previous
     if state is not None:
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
@@ -278,9 +325,25 @@ def train(
 
     print(f"training {model_config.backbone}: {len(train_set)} train / {len(val_set)} val images", flush=True)
     metrics, epoch, started = {}, start_epoch, time.time()
+    initial_step = step
     try:
         for epoch in range(start_epoch, config.epochs):
-            result = train_one_epoch(model, train_loader, optimizer, scaler, device, config, epoch, step, batches_per_epoch, warmup_steps, total_steps, writer, started)
+            result = train_one_epoch(
+                model,
+                train_loader,
+                optimizer,
+                scaler,
+                device,
+                config,
+                epoch,
+                step,
+                batches_per_epoch,
+                warmup_steps,
+                total_steps,
+                writer,
+                started,
+                initial_step,
+            )
             step = result.step
             metrics = {"epoch": epoch, "step": step, "lr": result.lr, "seconds": result.seconds, "loss": result.loss}
             if result.gpu_peak_memory_gb is not None:
@@ -302,7 +365,10 @@ def train(
                     for metric in ("ap", "precision", "recall", "max_recall"):
                         writer.add_scalar(f"val/{'AP50' if metric == 'ap' else metric}_{name}", item[metric], epoch + 1)
                 _log_confusion_matrix(writer, metrics["val"]["confusion_matrix"], epoch + 1)
-                (paths.evaluation / f"val_epoch_{epoch + 1:03d}.json").write_text(json.dumps({"loss": metrics["val_loss"], "metrics": metrics["val"]}, indent=2) + "\n", encoding="utf-8")
+                (paths.evaluation / f"val_epoch_{epoch + 1:03d}.json").write_text(
+                    json.dumps({"loss": metrics["val_loss"], "metrics": metrics["val"]}, indent=2) + "\n",
+                    encoding="utf-8",
+                )
                 if config.vis_images:
                     _log_predictions(writer, model, val_set, config.vis_images, device, epoch + 1)
 
@@ -312,11 +378,17 @@ def train(
             loss_improved = val_loss is not None and math.isfinite(val_loss) and val_loss < best_val_loss
             if improved:
                 best_map = val_map
-                save_checkpoint(paths.checkpoints / "best_map50.pt", **{key: value for key, value in make_state(epoch).items() if key not in ("optimizer", "scaler", "rng_state")})
             if loss_improved:
                 best_val_loss = val_loss
-                save_checkpoint(paths.checkpoints / "best_val_loss.pt", **{key: value for key, value in make_state(epoch).items() if key not in ("optimizer", "scaler", "rng_state")})
             checkpoint = make_state(epoch)
+            if improved or loss_improved:
+                inference = {
+                    key: value for key, value in checkpoint.items() if key not in ("optimizer", "scaler", "rng_state")
+                }
+                if improved:
+                    save_checkpoint(paths.checkpoints / "best_map50.pt", **inference)
+                if loss_improved:
+                    save_checkpoint(paths.checkpoints / "best_val_loss.pt", **inference)
             save_checkpoint(paths.checkpoints / "last.pt", **checkpoint)
             if config.save_every and (epoch + 1) % config.save_every == 0:
                 save_checkpoint(paths.checkpoints / f"epoch_{epoch + 1:03d}.pt", **checkpoint)
@@ -329,10 +401,14 @@ def train(
             log.write(json.dumps(metrics) + "\n")
             log.flush()
             print(f"epoch {epoch + 1} done: loss {result.loss.get('loss_total', float('nan')):.4f}", flush=True)
-    except KeyboardInterrupt:
-        save_checkpoint(paths.checkpoints / "last.pt", **make_state(epoch - 1))
-        raise
     finally:
+        # Keep the last complete epoch intact if interrupted partway through a batch.
         writer.close()
         log.close()
-    return {"best_map": best_map, "best_val_loss": best_val_loss, "last": metrics, "work_dir": str(paths.root), "best": str(paths.checkpoints / "best_map50.pt")}
+    return {
+        "best_map": best_map,
+        "best_val_loss": best_val_loss,
+        "last": metrics,
+        "work_dir": str(paths.root),
+        "best": str(paths.checkpoints / "best_map50.pt"),
+    }

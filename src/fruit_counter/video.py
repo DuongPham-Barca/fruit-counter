@@ -2,10 +2,10 @@
 
 import json
 import subprocess
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
-from typing import Iterable, Iterator
 
 import numpy as np
 
@@ -15,13 +15,15 @@ class VideoInfo:
     width: int
     height: int
     fps: float
+    frames: int | None = None
 
 
 def probe_video(path: Path) -> VideoInfo:
     result = subprocess.run(
         [
-            "ffprobe", "-v", "error", "-select_streams", "v:0",
-            "-show_entries", "stream=width,height,avg_frame_rate,r_frame_rate",
+            "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-select_streams", "v:0",
+            "-show_entries",
+            "stream=width,height,avg_frame_rate,r_frame_rate,nb_frames,duration:stream_side_data=rotation",
             "-of", "json", str(path),
         ],
         capture_output=True,
@@ -32,11 +34,17 @@ def probe_video(path: Path) -> VideoInfo:
     if not streams:
         raise ValueError(f"No video stream in {path}")
     stream = streams[0]
-    rate = stream.get("avg_frame_rate") or stream.get("r_frame_rate")
+    rate = stream.get("avg_frame_rate")
+    if not rate or rate == "0/0":
+        rate = stream.get("r_frame_rate")
     fps = float(Fraction(rate)) if rate else 0
     if fps <= 0:
         raise ValueError(f"Cannot determine frame rate of {path}")
-    return VideoInfo(int(stream["width"]), int(stream["height"]), fps)
+    width, height = int(stream["width"]), int(stream["height"])
+    if any(int(item.get("rotation", 0)) % 180 for item in stream.get("side_data_list", [])):
+        width, height = height, width
+    frames = int(stream.get("nb_frames", 0)) or round(float(stream.get("duration", 0)) * fps)
+    return VideoInfo(width, height, fps, frames or None)
 
 
 def scaled_size(info: VideoInfo, width: int) -> tuple[int, int]:
@@ -58,13 +66,24 @@ def _read_exact(pipe, size: int) -> bytes:
     return b"".join(chunks)
 
 
-def iter_video_frames(path: Path, size: tuple[int, int]) -> Iterator[np.ndarray]:
+def iter_video_frames(
+    path: Path, size: tuple[int, int], *, replay_path: Path | None = None
+) -> Iterator[np.ndarray]:
     width, height = size
+    scale = f"scale={width}:{height}"
+    replay = []
+    if replay_path:
+        # Use the same input and frame timing as the raw stream, without audio.
+        replay = [
+            "-map", "0:v:0", "-an", "-map_metadata", "-1", "-vf", scale,
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast",
+            "-crf", "18", "-movflags", "+faststart", str(replay_path),
+        ]
     process = subprocess.Popen(
         [
-            "ffmpeg", "-nostdin", "-v", "error", "-i", str(path),
-            "-map", "0:v:0", "-an", "-vf", f"scale={width}:{height}",
-            "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
+            "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-i", str(path),
+            "-map", "0:v:0", "-an", "-vf", scale,
+            "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1", *replay,
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -103,8 +122,8 @@ def encode_video(
         [
             "ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "rawvideo",
             "-pix_fmt", "rgb24", "-s", f"{width}x{height}",
-            "-r", str(fps), "-i", "pipe:0", "-an", "-c:v", "mpeg4",
-            "-q:v", "3", str(path),
+            "-r", str(fps), "-i", "pipe:0", "-an", "-c:v", "libx264",
+            "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path),
         ],
         stdin=subprocess.PIPE,
         stderr=subprocess.PIPE,

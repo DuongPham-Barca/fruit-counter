@@ -94,7 +94,7 @@ Một lần chạy video tạo:
 ### 2.3. Yêu cầu quan trọng
 
 - Camera nên cố định.
-- Hướng di chuyển chính phải được xác định: trái sang phải (`ltr`) hoặc phải sang trái (`rtl`).
+- Chọn hướng di chuyển chính từ trái sang phải (`ltr`), phải sang trái (`rtl`) hoặc dưới lên trên (`btt`).
 - Đường đếm phải nằm trong vùng đối tượng được theo dõi ổn định.
 - Dữ liệu thật phải giống góc camera, ánh sáng và nền khi triển khai.
 - Model detector và backbone được khởi tạo ngẫu nhiên, không sử dụng pretrained weights.
@@ -870,20 +870,32 @@ giảm hiện tượng nhãn thay đổi giữa các frame.
 
 ### 14.3. Logic đếm qua đường
 
-Đường đếm là đường dọc tại:
+Trên web, **Vẽ vạch** lưu hai đầu đoạn dưới dạng `segment = [x1, y1, x2, y2]` trong `summary.json`
+với `direction = "custom"`. Mỗi tọa độ nằm trong khoảng 0–1 theo chiều rộng hoặc chiều cao tương ứng.
+Sau khi đổi sang pixel, hướng đếm vuông góc với đoạn và cùng chiều vectơ `(y2 - y1, x1 - x2)`.
+Đảo hai đầu sẽ đảo chiều đếm. Bộ đếm nội suy giao điểm giữa hai lần quan sát tâm liên tiếp
+trên cùng track và bỏ qua giao điểm ngoài đoạn. Vạch áp dụng cho toàn bộ lượt phân tích.
+
+Vạch dọc dùng tọa độ tính từ mép trái. Vạch ngang dùng tọa độ tính từ mép trên.
 
 ```text
-line_x = chiều_rộng_frame_đã_resize × line_ratio
+ltr, rtl    line_x = chiều_rộng_frame_đã_resize × line_ratio
+btt         line_y = chiều_cao_frame_đã_resize × line_ratio
 ```
 
-Track chỉ được đếm khi:
+Trước khi ghép track, pipeline bỏ khung lớn nếu chứa tâm của hai dự đoán nhỏ tách biệt
+(mỗi dự đoán có điểm từ 0,6, diện tích tối đa 35% khung lớn và IoU giữa hai dự đoán dưới 0,1).
+Các dự đoán còn lại được chọn theo điểm giảm dần, bỏ khung trùng với IoU từ 0,35 trở lên.
+Các ngưỡng này có thể loại nhầm quả che khuất nhau và cần kiểm tra trên video có nhãn.
+
+Các điều kiện để đếm một track gồm
 
 - Track đã confirmed.
-- Track bắt đầu ở phía trước đường theo hướng cấu hình.
-- Tâm track đã chuyển sang phía sau đường.
+- Tâm từng ở phía đi vào, cách vạch ít nhất 5% kích thước khung nhận diện theo hướng đi và tối thiểu 1 pixel.
+- Tâm quan sát và tâm đã làm mượt đều đã tới hoặc vượt qua vạch.
 - Track chưa từng được đếm.
 
-`ltr` nghĩa là trái sang phải; `rtl` nghĩa là phải sang trái. Mỗi track ID chỉ sinh một
+Với `btt`, tâm track từng ở phía dưới vạch (`y > line_y`) rồi đi lên tới hoặc qua vạch (`y <= line_y`). Mỗi track ID chỉ sinh một
 event. Khi kết thúc video, event được cập nhật lại theo class vote cuối cùng của track.
 
 ### 14.4. Xử lý video
@@ -1047,7 +1059,7 @@ outputs/count_video_01/
 ```
 
 `summary.json` chứa input, method, số frame, FPS, line ratio, direction, count từng class,
-tổng count và toàn bộ event. `events.csv` thuận tiện mở bằng Excel hoặc phân tích thống kê.
+tổng lượt qua vạch và toàn bộ event. `peak_visible` là số track được đánh dấu nhiều nhất trong một khung hình và `peak_frame` là chỉ số khung đầu tiên đạt mức đó, tính từ 0. `events.csv` thuận tiện mở bằng Excel hoặc phân tích thống kê.
 
 ---
 

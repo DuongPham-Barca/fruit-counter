@@ -34,18 +34,23 @@ class FixtureDetector:
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
 class PipelineTests(unittest.TestCase):
-    def test_total_is_visible_and_updates_on_video_frames(self):
-        frame = np.full((180, 320, 3), 80, dtype=np.uint8)
-        counter = LineCounter(line_x=160)
-        before = _annotate(frame, counter, 0)
-        counter.counts["orange"] = 5
-        after = _annotate(frame, counter, 1)
+    def test_horizontal_line_is_drawn_at_requested_height(self):
+        frame = np.zeros((180, 320, 3), dtype=np.uint8)
+        annotated = _annotate(frame, LineCounter(line_y=108, direction="btt"))
+        self.assertTrue(np.all(annotated[108, 280] == 255))
+        self.assertTrue(np.all(annotated[90, 108] == 0))
 
-        title_before = before[:40, :200]
-        title_after = after[:40, :200]
-        yellow_pixels = (title_after[:, :, 0] > 200) & (title_after[:, :, 1] > 150)
-        self.assertGreater(np.count_nonzero(yellow_pixels), 100)
-        self.assertGreater(np.count_nonzero(title_before != title_after), 20)
+    def test_visible_and_crossing_counts_update_separately_on_video_frames(self):
+        frame = np.full((180, 320, 3), 80, dtype=np.uint8)
+        counter = LineCounter(line_x=160, min_hits=1)
+        before = _annotate(frame, counter)
+        counter.update([Detection("orange", (140, 90, 170, 120))], 0, 30)
+        visible = _annotate(frame, counter)
+        counter.update([Detection("orange", (150, 90, 180, 120))], 1, 30)
+        crossed = _annotate(frame, counter)
+        self.assertFalse(np.array_equal(before[:25], visible[:25]))
+        np.testing.assert_array_equal(visible[:25], crossed[:25])
+        self.assertFalse(np.array_equal(visible[25:50], crossed[25:50]))
 
     def test_generated_video_counts_one_of_each_fruit(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -64,6 +69,8 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(summary["counts"]["apple"], 1)
             self.assertEqual(summary["counts"]["peach"], 0)
             self.assertEqual(summary["total"], 2)
+            self.assertEqual(summary["peak_visible"], 2)
+            self.assertLess(summary["peak_frame"], summary["events"][0]["frame"])
             self.assertEqual(len(summary["events"]), 2)
             self.assertEqual(json.loads((output / "summary.json").read_text())["total"], 2)
             self.assertTrue((output / "events.csv").exists())

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 226 158" fill="none">
+  <defs>
+    <radialGradient id="skin" cx=".29" cy=".2" r=".84"><stop stop-color="#ffd55c"/><stop offset=".6" stop-color="#ffa01c"/><stop offset="1" stop-color="#ef690b"/></radialGradient>
+    <linearGradient id="leaf" x2=".7" y2="1"><stop stop-color="#66bb59"/><stop offset="1" stop-color="#118354"/></linearGradient>
+    <pattern id="dots" width="11" height="11" patternUnits="userSpaceOnUse"><circle cx="3" cy="2" r=".9" fill="#fff8ac"/><circle cx="9" cy="8" r=".75" fill="#d95a00"/></pattern>
+    <path id="wedge" d="M-2 -5Q-3 -2 -4 -5L-14 -28Q-16 -33 -12 -34Q0 -38 12 -34Q15 -33 13 -29L3 -6Q1 -3 -2 -5" fill="#ffa424"/>
+    <g id="segment"><use href="#wedge"/><path d="M0 -30L-1 -16M-8 -28L-6 -22M7 -27L5 -17" stroke="#ffcc56" stroke-width="2" stroke-linecap="round"/></g>
+  </defs>
+  <ellipse cx="119" cy="139" rx="94" ry="9" fill="#427634" opacity=".11"/>
+  <path d="M126 128Q132 55 219 64Q207 132 126 128" fill="#3b9b4f"/>
+  <path d="M126 128Q157 84 219 64Q207 132 126 128" fill="#187a4d"/>
+  <path d="M168 121Q192 102 223 113Q201 142 164 132" fill="#84c959"/>
+  <path d="M102 49Q80 7 30 23Q50 65 102 49" fill="url(#leaf)"/>
+  <path d="M102 49Q73 32 30 23Q50 65 102 49" fill="#147748"/>
+  <path d="M105 60Q102 15 172 3Q166 50 105 60" fill="url(#leaf)"/>
+  <path d="M105 60Q139 25 172 3Q166 50 105 60" fill="#117443"/>
+  <path d="M54 123Q16 114 4 79Q54 71 67 115" fill="#5bb660"/>
+  <path d="M4 79L66 120Q18 115 4 79" fill="#259452"/>
+  <circle cx="92" cy="89" r="54" fill="url(#skin)"/>
+  <circle cx="92" cy="89" r="53" fill="url(#dots)" opacity=".32"/>
+  <path d="M54 73Q57 61 69 55" stroke="#ffe889" opacity=".85" stroke-width="6" stroke-linecap="round"/>
+  <path d="M90 42Q104 39 109 26" stroke="#316636" stroke-width="5" stroke-linecap="round"/>
+  <path d="M95 42Q116 16 148 41Q116 62 95 42" fill="#32964c"/>
+  <path d="M95 42Q130 35 148 41Q116 62 95 42" fill="#107444"/>
+  <g transform="translate(147 105) rotate(14)">
+    <circle cx="-4" cy="2" r="45" fill="#ee7106"/><circle r="44" fill="#ffac19"/>
+    <circle r="40" fill="#fff8ce"/>
+    <use href="#segment"/><use href="#segment" transform="rotate(45)"/><use href="#segment" transform="rotate(90)"/><use href="#segment" transform="rotate(135)"/><use href="#segment" transform="rotate(180)"/><use href="#segment" transform="rotate(225)"/><use href="#segment" transform="rotate(270)"/><use href="#segment" transform="rotate(315)"/>
+  </g>
+  <path fill="#f6b732" d="M17 45l2 7 7 2-7 2-2 7-2-7-7-2 7-2zM194 20l2 7 7 2-7 2-2 7-2-7-7-2 7-2z"/>
+</svg>

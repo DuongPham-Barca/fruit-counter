@@ -6,6 +6,7 @@ from fruit_counter.tracker import (
     KalmanBoxFilter,
     LineCounter,
     Track,
+    filter_detections,
     iou_matrix,
     match,
 )
@@ -23,6 +24,63 @@ def run(counter: LineCounter, frames: list[list[Detection]]) -> LineCounter:
 
 
 class LineCounterTests(unittest.TestCase):
+    def test_diagonal_counts_only_between_endpoints_in_arrow_direction(self):
+        segment = (20, 20, 80, 80)
+        frames = [[at(50, y=y)] for y in [65, 59, 53, 47, 41, 47, 53, 59, 53, 47, 41]]
+        counter = run(LineCounter(direction="custom", segment=segment), frames)
+        self.assertEqual(len(counter.events), 1)
+        reverse = LineCounter(direction="custom", segment=(80, 80, 20, 20))
+        self.assertEqual(run(reverse, frames[:5]).events, [])
+        outside = [[at(100, y=y)] for y in [115, 109, 103, 97, 91]]
+        outside.extend([[at(x, y=91)] for x in (94, 88, 82, 76)])
+        self.assertEqual(run(LineCounter(direction="custom", segment=segment), outside).events, [])
+
+    def test_crossing_extension_cannot_count_later_on_same_side(self):
+        path = [(65, 60), (65, 54), (65, 48), (60, 44), (54, 44), (48, 44)]
+        counter = LineCounter(direction="custom", segment=(10, 50, 55, 50))
+        self.assertEqual(run(counter, [[at(x, y=y)] for x, y in path]).events, [])
+        with self.assertRaises(ValueError):
+            LineCounter(direction="custom", segment=(50, 50, 50, 50))
+
+    def test_group_box_and_duplicate_do_not_add_crossings(self):
+        counter = LineCounter(line_y=50, direction="btt")
+        for i, y in enumerate([65, 59, 53, 47, 41]):
+            left = at(20, y=y)
+            right = at(44, y=y)
+            duplicate = at(23, score=0.65, y=y)
+            group = Detection("banana", (5, y - 18, 60, y + 18), 0.95)
+            filtered = filter_detections([left, group, duplicate, right])
+            self.assertEqual(filtered, [left, right])
+            counter.update(filtered, i, 30)
+        self.assertEqual(len(counter.events), 2)
+        self.assertEqual(counter.peak_visible, 2)
+
+    def test_nearby_fruit_and_weak_inner_boxes_do_not_erase_real_detections(self):
+        detections = [at(20), at(34), at(50)]
+        self.assertEqual(filter_detections(detections), detections)
+        outer = Detection("orange", (0, 0, 80, 60))
+        weak = [at(20, score=0.3), at(55, score=0.25)]
+        self.assertIn(outer, filter_detections([outer, *weak]))
+
+    def test_reverse_entry_then_valid_crossing_and_line_jitter(self):
+        frames = [[at(x)] for x in [62, 56, 50, 44, 50, 56, 62]]
+        self.assertEqual(len(run(LineCounter(line_x=55), frames).events), 1)
+        jitter = [[at(x)] for x in [54.9, 55.1, 54.8, 55.2]]
+        self.assertEqual(run(LineCounter(line_x=55), jitter).events, [])
+
+    def test_visible_counts_exclude_unconfirmed_and_missing_tracks(self):
+        counter = LineCounter(line_x=100)
+        counter.update([at(20), at(60)], 0, 10)
+        self.assertEqual(counter.visible_tracks, [])
+        self.assertIsNone(counter.peak_frame)
+        counter.update([at(20), at(60)], 1, 10)
+        self.assertEqual(len(counter.visible_tracks), 2)
+        counter.update([at(20), at(60)], 2, 10)
+        counter.update([at(20)], 3, 10)
+        self.assertEqual(len(counter.visible_tracks), 1)
+        self.assertEqual((counter.peak_visible, counter.peak_frame), (2, 1))
+        self.assertEqual(counter.events, [])
+
     def test_crossing_is_counted_once_even_when_track_returns(self):
         xs = [20, 30, 40, 50, 60, 70, 60, 50, 40, 50, 60]
         counter = run(LineCounter(line_x=55), [[at(x)] for x in xs])
@@ -78,7 +136,20 @@ class LineCounterTests(unittest.TestCase):
         self.assertEqual(run(LineCounter(line_x=55, direction="rtl"), frames).counts["orange"], 1)
         self.assertEqual(run(LineCounter(line_x=55, direction="ltr"), frames).counts["orange"], 0)
 
+    def test_bottom_to_top_only_counts_upward_once(self):
+        ys = [80, 70, 60, 50, 40, 50, 60, 70, 60, 50, 40]
+        frames = [[at(20, y=y)] for y in ys]
+        counter = run(LineCounter(line_y=55, direction="btt"), frames)
+        self.assertEqual([event.track_id for event in counter.events], [1])
+        for path in ([at(20, y=y) for y in range(20, 90, 8)], [at(x, y=75) for x in range(90, 20, -8)]):
+            counter = run(LineCounter(line_y=55, direction="btt"), [[d] for d in path])
+            self.assertEqual(counter.events, [])
+
     def test_invalid_settings_are_rejected(self):
+        with self.assertRaises(ValueError):
+            LineCounter(line_x=55, direction="btt")
+        with self.assertRaises(ValueError):
+            LineCounter(line_y=55, direction="ltr")
         with self.assertRaises(ValueError):
             LineCounter(line_x=1, direction="up")
         with self.assertRaises(ValueError):

@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FruitCounter · Đếm trái cây</title>
+    <link rel="icon" href="logo.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <a class="brand" href="#analysis"><img src="logo.svg" width="38" height="38" alt="" />FruitCounter</a>
+        <nav>
+          <a href="#analysis" id="analysisLink"><i data-icon="scan"></i>Phân tích</a>
+          <a href="#history" id="historyLink"><i data-icon="history"></i>Lịch sử</a>
+        </nav>
+        <div class="tools">
+          <span id="system"></span><button class="plain" id="help"><i data-icon="help"></i>Hướng dẫn</button>
+        </div>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="heading">
+        <h1 id="title">Đếm trái cây</h1>
+        <div class="actions">
+          <div class="exports" hidden>
+            <button id="export" aria-expanded="false">
+              <i data-icon="download"></i>Xuất kết quả<i data-icon="down"></i>
+            </button>
+            <div id="files" hidden>
+              <a download="annotated.mp4" data-file="annotated.mp4"
+                ><i data-icon="film"></i>Video có nhãn (.mp4)</a
+              >
+              <a download="events.csv" data-file="events.csv"><i data-icon="table"></i>Nhật ký đếm (.csv)</a>
+              <a download="summary.json" data-file="summary.json"><i data-icon="file"></i>Báo cáo (.json)</a>
+            </div>
+          </div>
+          <button class="primary" id="new"><i data-icon="upload"></i>Tải video lên</button>
+        </div>
+      </div>
+      <div id="notice" role="alert" hidden></div>
+      <section id="empty" class="card" hidden>
+        <img src="fruit.svg" width="220" alt="" />
+        <h2>Chọn video để bắt đầu đếm</h2>
+        <p>Kéo thả video vào đây hoặc chọn tệp từ máy tính.</p>
+        <button class="primary" id="pick"><i data-icon="upload"></i>Chọn video</button>
+        <small>MP4, MOV, WebM · Tối đa 500 MB</small>
+      </section>
+      <section id="analysis" hidden>
+        <article class="card videoCard">
+          <div class="videoHeader">
+            <span class="film"><i data-icon="film"></i></span><strong id="filename"></strong
+            ><span id="badge"></span>
+          </div>
+          <div id="screen">
+            <video id="movie" playsinline muted preload="metadata"></video>
+            <img id="live" alt="Khung hình đang xử lý" hidden />
+            <div id="starting" hidden>Đang chuẩn bị mô hình…</div>
+            <div id="controls">
+              <input type="range" min="0" max="1000" step="1" value="0" id="seek" aria-label="Tua video" />
+              <div>
+                <button id="play" aria-label="Phát video"><i data-icon="play"></i></button>
+                <span id="time">00:00</span><span class="slash">/</span><span id="duration"></span>
+                <button id="speed" title="Thay đổi tốc độ phát">1×</button>
+                <button id="full" aria-label="Toàn màn hình"><i data-icon="full"></i></button>
+              </div>
+            </div>
+          </div>
+          <div id="progress" hidden>
+            <div><strong id="percent"></strong><button class="plain" id="cancel">Hủy phân tích</button></div>
+            <progress max="100"></progress>
+          </div>
+          <div class="metadata">
+            <span><i data-icon="direction"></i>Hướng đếm <b id="direction"></b></span>
+            <span><i data-icon="line"></i>Vạch đếm <b id="line"></b></span>
+            <span><i data-icon="layers"></i><b id="fps"></b></span>
+          </div>
+          <button id="editLine" hidden><i data-icon="line"></i>Vẽ vạch và đếm lại</button>
+        </article>
+        <aside>
+          <section class="card result">
+            <div class="hero">
+              <div>
+                <h2>Nhận diện cao nhất</h2>
+                <div class="number"><strong id="peak">0</strong> vùng</div>
+                <button id="jumpPeak" hidden></button>
+              </div>
+              <img src="fruit.svg" alt="" />
+            </div>
+            <div class="crossings">
+              <h2>Qua vạch đúng hướng</h2>
+              <strong aria-live="polite"><span id="total">0</span> lượt</strong>
+            </div>
+            <div id="breakdown"></div>
+          </section>
+          <section class="card log">
+            <div class="logTitle">
+              <i data-icon="list"></i>
+              <h2>Nhật ký qua vạch</h2>
+              <span id="eventCount"></span>
+            </div>
+            <div id="events"></div>
+          </section>
+        </aside>
+      </section>
+      <section class="card" id="history" hidden></section>
+    </main>
+    <dialog id="guide">
+      <form method="dialog">
+        <div class="dialogTitle">
+          <h2>Hướng dẫn đếm trái cây</h2>
+          <button aria-label="Đóng" class="plain"><i data-icon="close"></i></button>
+        </div>
+        <p>
+          Chọn video quay cố định. Chọn <b>Vẽ vạch</b> rồi kéo từ đầu này sang đầu kia của đoạn cần đếm.
+          Mũi tên chỉ chiều quả đi qua vạch. Dùng <b>Đảo chiều</b> nếu cần.
+          Với vạch có sẵn từ dưới lên, vạch nằm ngang
+          và vị trí được tính từ mép trên. Với hai hướng còn lại, vạch nằm dọc và vị trí tính từ mép trái.
+        </p>
+        <p>
+          Mỗi quả có ID theo dõi riêng. Khi tâm quả qua vạch đúng chiều, bộ đếm cộng một lần cho ID đó. Camera
+          di chuyển hoặc các quả che nhau có thể làm sai số đếm.
+        </p>
+        <p>
+          <b>Trong hình</b> là số quả được đánh dấu ở khung hình đang xem. Bấm vào thời gian dưới
+          <b>Nhận diện cao nhất</b> để xem khung có nhiều vùng được đánh dấu nhất. Mô hình có thể
+          bỏ sót quả hoặc đánh dấu trùng một quả.
+        </p>
+        <p>
+          <b>Qua vạch</b> trên video cộng dồn đến thời điểm đang xem. Bảng bên cạnh tổng hợp các lượt
+          qua vạch theo loại quả. Bấm một dòng nhật ký để tua đến lần đếm đó.
+        </p>
+        <p>
+          Video kết quả không có âm thanh. Chọn <b>Xuất kết quả</b> để tải video, CSV hoặc JSON. Các lượt đã
+          xong được lưu trong Lịch sử trên máy này.
+        </p>
+        <button class="primary">Đã hiểu</button>
+      </form>
+    </dialog>
+    <dialog id="upload">
+      <form id="settings">
+        <div class="dialogTitle">
+          <h2 id="settingsTitle">Phân tích video mới</h2>
+          <button type="button" class="plain" id="closeUpload" aria-label="Đóng">
+            <i data-icon="close"></i>
+          </button>
+        </div>
+        <label class="drop" id="drop">
+          <input type="file" name="video" accept=".mp4,.mov,.webm" required />
+          <i data-icon="upload"></i><b id="picked">Chọn hoặc kéo thả video</b
+          ><small>MP4, MOV, WebM · Tối đa 500 MB</small>
+        </label>
+        <div id="lineModes" role="group" aria-label="Kiểu vạch đếm">
+          <button type="button" id="presetMode">Vạch có sẵn</button>
+          <button type="button" id="drawMode">Vẽ vạch</button>
+        </div>
+        <div id="sample" hidden>
+          <video muted playsinline></video><span></span><canvas hidden></canvas>
+        </div>
+        <div id="scrub" hidden>
+          <input type="range" min="0" max="1000" value="0" aria-label="Tua khung xem trước" />
+          <small id="lineHint"></small>
+        </div>
+        <div id="drawActions" hidden>
+          <button type="button" id="reverseLine"><i data-icon="direction"></i>Đảo chiều</button>
+          <button type="button" id="clearLine">Vẽ lại</button>
+        </div>
+        <div id="presetControls">
+        <label for="directionInput">Hướng đếm</label>
+        <select name="direction" id="directionInput">
+          <option value="ltr">Trái sang phải →</option>
+          <option value="rtl">Phải sang trái ←</option>
+          <option value="btt">Dưới lên trên ↑</option>
+        </select>
+        <label for="lineInput"><span id="lineLabel">Vạch dọc từ mép trái</span> <output>50%</output></label>
+        <input type="range" id="lineInput" name="line" min="5" max="95" value="50" />
+        </div>
+        <label id="saveReplay">
+          <input type="checkbox" name="editable" value="true" checked />
+          Lưu trên máy bản thu nhỏ không tiếng và dữ liệu nhận diện để di chuyển vạch sau khi đếm.
+        </label>
+        <p role="alert" id="error"></p>
+        <button class="primary" id="submit">Bắt đầu phân tích</button>
+      </form>
+    </dialog>
+  </body>
+</html>

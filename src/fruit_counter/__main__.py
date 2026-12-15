@@ -26,16 +26,20 @@ def _add_count(commands) -> None:
     count.add_argument("--min-score", type=float, default=0.1,
                        help="lowest detection score passed to the tracker")
     count.add_argument("--width", type=int, default=640, help="processing width in pixels")
-    count.add_argument("--line", type=float, default=0.5, help="count line at this fraction of the width")
-    count.add_argument("--direction", choices=("ltr", "rtl"), default="ltr")
+    count.add_argument("--line", type=float, default=0.5, help="fraction from the left, or from the top for btt")
+    count.add_argument("--direction", choices=("ltr", "rtl", "btt"), default="ltr", help="btt counts bottom to top")
 
 
 def _add_train(commands) -> None:
-    train = commands.add_parser("train", help="train FruitCounterNet from random initialization")
+    from .model import MODEL_CHOICES
+    from .train import TrainConfig
+
+    train = commands.add_parser("train", help="train a fruit detector from random initialization")
     train.add_argument("--data", type=Path, required=True, help="YOLO-format dataset root")
     train.add_argument("--output", type=Path, default=Path("runs/train"))
-    train.add_argument("--backbone", choices=("resnet18", "resnet34", "resnet50"), default="resnet50")
-    train.add_argument("--epochs", type=int, default=100)
+    train.add_argument("--model", "--backbone", dest="backbone", choices=MODEL_CHOICES,
+                       help="detector architecture (default resnet50)")
+    train.add_argument("--epochs", type=int, default=TrainConfig.epochs)
     train.add_argument("--batch-size", type=int, default=2)
     train.add_argument("--accumulate", type=int, default=4)
     train.add_argument("--lr", type=float)
@@ -43,8 +47,8 @@ def _add_train(commands) -> None:
     train.add_argument("--seed", type=int, default=0)
     train.add_argument("--device", default="cuda")
     train.add_argument("--no-amp", action="store_true")
-    train.add_argument("--eval-every", type=int, default=1, help="evaluate on val every N epochs")
-    train.add_argument("--save-every", type=int, default=0,
+    train.add_argument("--eval-every", type=int, default=TrainConfig.eval_every, help="validate every N epochs")
+    train.add_argument("--save-every", type=int, default=TrainConfig.save_every,
                        help="also keep epoch_NNN.pt every N epochs (0: last and best only)")
     train.add_argument("--log-every", type=int, default=20, help="TensorBoard scalars every N steps")
     train.add_argument("--vis-images", type=int, default=4,
@@ -54,7 +58,15 @@ def _add_train(commands) -> None:
                             "(default 512)")
     train.add_argument("--max-size", type=int, help="longer image side cap in px (default 912)")
     train.add_argument("--limit-batches", type=int, help="batches per epoch, for smoke tests")
-    train.add_argument("--resume", type=Path, help="continue from a last.pt checkpoint")
+    train.add_argument("--resume", type=Path, help="continue from last.pt or epoch_NNN.pt")
+    train.add_argument("--init-from", type=Path,
+                       help="start from the weights of an earlier run of this project with a fresh "
+                            "optimizer and LR schedule (model architecture is read from it)")
+    train.add_argument("--rotate", type=float, default=10.0, help="max augmentation rotation in degrees")
+    train.add_argument("--strong-augment", action="store_true",
+                       help="add zoom-out and IoU-crop augmentation (less memorizing, more small fruit)")
+    train.add_argument("--balance-threshold", type=float, default=0.0,
+                       help="repeat-factor sampling threshold for rare classes, e.g. 0.1 (0 disables)")
 
 
 def _add_evaluate(commands) -> None:
@@ -110,7 +122,18 @@ def _run(args) -> object:
         from .model import ModelConfig
         from .train import TrainConfig, train
 
-        model_config = ModelConfig(backbone=args.backbone)
+        if args.init_from:
+            from .train import load_checkpoint
+
+            checkpoint = load_checkpoint(args.init_from)
+            model_config = ModelConfig.from_dict(checkpoint["model_config"])
+            if args.backbone is not None and args.backbone != model_config.backbone:
+                raise ValueError("Selected model does not match the --init-from checkpoint")
+            args.backbone = model_config.backbone
+            del checkpoint
+        else:
+            args.backbone = args.backbone or "resnet50"
+            model_config = ModelConfig(backbone=args.backbone)
         if args.min_size:
             model_config.min_size = tuple(args.min_size)
         if args.max_size:
@@ -121,6 +144,9 @@ def _run(args) -> object:
             lr=args.lr, workers=args.workers, seed=args.seed, device=args.device,
             amp=not args.no_amp, eval_every=args.eval_every, save_every=args.save_every,
             log_every=args.log_every, vis_images=args.vis_images, limit_batches=args.limit_batches,
+            rotate_degrees=args.rotate, balance_threshold=args.balance_threshold,
+            strong_augment=args.strong_augment,
+            init_from=str(args.init_from) if args.init_from else None,
         )
         result = train(config, model_config, resume=args.resume)
         return {"best_map": result["best_map"], "best": result["best"]}
